@@ -1276,12 +1276,29 @@ function App() {
                   </div>
 
                   {!['ACCESSORIES', 'SUNGLASSES'].includes(selectedItemType) ? (
-                    <div className="transaction-note-grid">
-                      <div className="transaction-note-field">
-                        <label>RX BY</label>
-                        <input className="transaction-note-input" name="rxBy" type="text" placeholder="Doctor / Optometrist" required={selectedItemType === 'PRESCRIPTION'} />
+                    <>
+                      <div className="transaction-note-grid">
+                        <div className="transaction-note-field">
+                          <label>RX BY</label>
+                          <input className="transaction-note-input" name="rxBy" type="text" placeholder="Doctor / Optometrist" required={selectedItemType === 'PRESCRIPTION'} />
+                        </div>
                       </div>
-                    </div>
+
+                      {selectedItemType === 'PRESCRIPTION' ? (
+                        <div className="transaction-note-grid">
+                          <div className="transaction-note-field">
+                            <label htmlFor="prescription-customer-message">Customer SMS Message</label>
+                            <textarea
+                              id="prescription-customer-message"
+                              className="transaction-note-textarea"
+                              placeholder="Type a message for the customer..."
+                              rows="3"
+                              required
+                            />
+                          </div>
+                        </div>
+                      ) : null}
+                    </>
                   ) : null}
 
                   <div className="transaction-note-footer">

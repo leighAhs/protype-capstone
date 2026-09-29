@@ -613,7 +613,8 @@
   }
 
   .transaction-note-input,
-  .transaction-note-select {
+  .transaction-note-select,
+  .transaction-note-textarea {
     width: 100%;
     padding: 9px 10px;
     border: 1px solid rgba(0, 0, 0, 0.18);
@@ -625,8 +626,14 @@
     box-shadow: inset 0 1px 2px rgba(0,0,0,0.03);
   }
 
+  .transaction-note-textarea {
+    min-height: 84px;
+    resize: vertical;
+  }
+
   .transaction-note-input:focus,
-  .transaction-note-select:focus {
+  .transaction-note-select:focus,
+  .transaction-note-textarea:focus {
     outline: none;
     border-color: rgba(28, 78, 53, 0.7);
     box-shadow: 0 0 0 2px rgba(28, 78, 53, 0.08);
