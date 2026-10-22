@@ -8,8 +8,7 @@ const pageLabels = {
   customers: ['Customer Directory', 'CRM'],
   inventory: ['Inventory', 'Stock Management'],
   forecast: ['Sales Forecast', 'Predictive Analytics'],
-  architecture: ['System Design', 'Chapter 3 — Design'],
-  reports: ['Reports', 'Analytics']
+  architecture: ['System Design', 'Chapter 3 — Design']
 };
 
 const navItems = [
@@ -32,25 +31,20 @@ const navItems = [
   {
     section: 'System',
     items: [
-      { id: 'architecture', icon: '⚙️', label: 'System Design' },
-      { id: 'reports', icon: '📊', label: 'Reports' }
+      { id: 'architecture', icon: '⚙️', label: 'System Design' }
     ]
   }
 ];
 
 const paymentOptions = ['Cash', 'GCash', 'Credit Card', 'Debit Card', 'Bank Transfer'];
 const recordStatusOptions = ['All Status', 'Paid', 'Processing', 'Pending'];
-const inventoryStatusOptions = ['All Status', 'OK', 'Low', 'Critical'];
 const appKpi = [
   { label: "Today's Revenue", value: '₱14,280', tone: 'green', subtitle: 'Since opening' },
   { label: 'Transactions Today', value: '23', tone: 'blue', subtitle: 'Current shift' },
-  { label: 'Low Stock Alerts', value: '5', tone: 'red', subtitle: 'Action required' },
   { label: 'Inventory Value', value: '₱284K', tone: 'gold', subtitle: 'Estimated total' }
 ];
 
 function getStatusBadge(status) {
-  if (status === 'Critical') return 'badge-danger';
-  if (status === 'Low') return 'badge-warning';
   if (status === 'Paid') return 'badge-success';
   if (status === 'Processing') return 'badge-info';
   return 'badge-neutral';
@@ -97,7 +91,6 @@ function App() {
   const [recordStatusFilter, setRecordStatusFilter] = useState('All Status');
   const [inventorySearch, setInventorySearch] = useState('');
   const [inventoryCategoryFilter, setInventoryCategoryFilter] = useState('All Categories');
-  const [inventoryStatusFilter, setInventoryStatusFilter] = useState('All Status');
   const [isLoading, setIsLoading] = useState(false);
 
   useEffect(() => {
@@ -192,10 +185,9 @@ function App() {
       const matchesQuery = !query || [item.name, item.sku, item.category]
         .some((value) => value?.toLowerCase().includes(query));
       const matchesCategory = inventoryCategoryFilter === 'All Categories' || item.category === inventoryCategoryFilter;
-      const matchesStatus = inventoryStatusFilter === 'All Status' || item.status === inventoryStatusFilter;
-      return matchesQuery && matchesCategory && matchesStatus;
+      return matchesQuery && matchesCategory;
     });
-  }, [data.inventory, inventorySearch, inventoryCategoryFilter, inventoryStatusFilter]);
+  }, [data.inventory, inventorySearch, inventoryCategoryFilter]);
 
   const recentTransactions = filteredTransactions.slice(0, 5);
   const pageHeader = pageLabels[currentPage] || ['Dashboard', 'Overview'];
@@ -338,25 +330,9 @@ function App() {
               </div>
 
               <div className="card">
-                <div className="card-title">Inventory Snapshot</div>
-                <div style={{ display: 'grid', gap: 10 }}>
-                  <div className="alert-item">
-                    <span className="status-dot dot-red" />
-                    <div style={{ flex: 1 }}>
-                      <div className="font-medium" style={{ fontSize: 13 }}>Ray-Ban RB3025 Gold</div>
-                      <div className="text-xs">2 pcs remaining · needs restock</div>
-                    </div>
-                    <span className="badge badge-danger">Critical</span>
-                  </div>
-                  <div className="alert-item">
-                    <span className="status-dot dot-orange" />
-                    <div style={{ flex: 1 }}>
-                      <div className="font-medium" style={{ fontSize: 13 }}>Oakley Holbrook</div>
-                      <div className="text-xs">4 pcs remaining · below ideal level</div>
-                    </div>
-                    <span className="badge badge-warning">Low</span>
-                  </div>
-                </div>
+                <div className="card-title">Inventory</div>
+                <p className="text-xs">Stock levels are managed using purchase orders, receiving, and damaged-item workflows. No low-stock threshold is configured.</p>
+                <button className="btn btn-secondary btn-sm" type="button" onClick={() => setCurrentPage('inventory')}>Open Inventory</button>
               </div>
             </div>
 
@@ -564,9 +540,6 @@ function App() {
                 <option>All Categories</option>
                 {categories.map((category) => <option key={category}>{category}</option>)}
               </select>
-              <select className="form-select" value={inventoryStatusFilter} onChange={(e) => setInventoryStatusFilter(e.target.value)}>
-                {inventoryStatusOptions.map((status) => <option key={status}>{status}</option>)}
-              </select>
               <button className="btn btn-primary btn-sm" onClick={() => setInventoryForm(initialInventoryForm)}>+ Add Product</button>
             </div>
             {inventoryError && <div className="card" style={{ marginBottom: 16, borderColor: 'var(--red)' }}><div style={{ padding: 14, color: 'var(--red)', fontSize: 13 }}>{inventoryError}</div></div>}
@@ -596,7 +569,7 @@ function App() {
             <div className="card">
               <table className="data-table">
                 <thead>
-                  <tr><th>Product</th><th>SKU</th><th>Category</th><th>In Stock</th><th>Status</th><th>Action</th></tr>
+                  <tr><th>Product</th><th>SKU</th><th>Category</th><th>In Stock</th><th>Action</th></tr>
                 </thead>
                 <tbody>
                   {filteredInventory.map((product) => (
@@ -605,7 +578,6 @@ function App() {
                       <td className="text-xs">{product.sku}</td>
                       <td>{product.category}</td>
                       <td><strong>{product.inStock}</strong></td>
-                      <td><span className={`badge ${getStatusBadge(product.status)}`}>{product.status}</span></td>
                       <td><button className="btn btn-secondary btn-sm">Update</button></td>
                     </tr>
                   ))}
@@ -678,50 +650,6 @@ function App() {
             </div>
           </div>
 
-          <div className={`page${currentPage === 'reports' ? ' active' : ''}`}>
-            <div className="page-header">
-              <div className="page-title">Reports</div>
-              <div className="page-subtitle">Generate summaries and exports.</div>
-            </div>
-            <div className="grid-2 mb-4">
-              <div className="card">
-                <div className="card-title">Generate Report</div>
-                <div className="form-row">
-                  <div className="form-group">
-                    <label className="form-label">Report Type</label>
-                    <select className="form-select">
-                      <option>Daily Sales Summary</option>
-                      <option>Weekly Inventory Report</option>
-                      <option>Monthly Revenue Analysis</option>
-                    </select>
-                  </div>
-                </div>
-                <div className="form-row">
-                  <div className="form-group"><label className="form-label">Date From</label><input className="form-input" type="date" defaultValue="2026-04-01" /></div>
-                  <div className="form-group"><label className="form-label">Date To</label><input className="form-input" type="date" defaultValue="2026-04-12" /></div>
-                </div>
-                <div className="flex gap-2 mt-4">
-                  <button className="btn btn-primary">Generate</button>
-                  <button className="btn btn-secondary">Export CSV</button>
-                </div>
-              </div>
-              <div className="card">
-                <div className="card-title">Quick Stats</div>
-                <div className="grid-2" style={{ gap: 10 }}>
-                  {[
-                    { value: '₱189K', label: 'Month Revenue' },
-                    { value: '302', label: 'Transactions' },
-                    { value: '₱626', label: 'Avg. Ticket' }
-                  ].map((stat) => (
-                    <div key={stat.label} style={{ background: 'var(--surface2)', borderRadius: 'var(--radius-sm)', padding: 12, textAlign: 'center' }}>
-                      <div className="inline-stat-val">{stat.value}</div>
-                      <div className="inline-stat-label">{stat.label}</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </div>
         </div>
       </div>
     </>

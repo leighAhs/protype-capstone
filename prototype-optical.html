@@ -50,9 +50,6 @@
     <div class="nav-item" onclick="showPage('architecture', this)">
       <span class="nav-icon">⚙️</span> System Design
     </div>
-    <div class="nav-item" onclick="showPage('reports', this)">
-      <span class="nav-icon">📊</span> Reports
-    </div>
   </nav>
 
   <div class="sidebar-footer">
@@ -699,7 +696,7 @@
             <thead><tr><th>Role</th><th>Access Level</th></tr></thead>
             <tbody>
               <tr><td class="name">Admin</td><td><span class="badge badge-danger">Full System</span></td></tr>
-              <tr><td class="name">Manager</td><td><span class="badge badge-info">Reports + Forecast</span></td></tr>
+              <tr><td class="name">Manager</td><td><span class="badge badge-info">Forecast</span></td></tr>
               <tr><td class="name">Cashier</td><td><span class="badge badge-success">POS</span></td></tr>
               <tr><td class="name">Inventory Staff</td><td><span class="badge badge-warning">Stock Module</span></td></tr>
             </tbody>
@@ -732,38 +729,6 @@
       </div>
     </div>
 
-    <!-- ==================== REPORTS ==================== -->
-    <div class="page" id="page-reports">
-      <div class="page-header">
-        <div class="page-title">Reports</div>
-        <div class="page-subtitle">Business performance summaries and analytics exports</div>
-      </div>
-
-      <div class="grid-2 mb-4">
-        <div class="card">
-          <div class="card-title">Generate Report</div>
-          <div class="form-row"><div class="form-group"><label class="form-label">Report Type</label><select class="form-select"><option>Daily Sales Summary</option><option>Weekly Inventory Report</option><option>Monthly Revenue Analysis</option><option>Demand Forecast Report</option></select></div></div>
-          <div class="form-row">
-            <div class="form-group"><label class="form-label">Date From</label><input class="form-input" type="date" value="2026-04-01" /></div>
-            <div class="form-group"><label class="form-label">Date To</label><input class="form-input" type="date" value="2026-04-12" /></div>
-          </div>
-          <div class="flex gap-2 mt-4">
-            <button class="btn btn-primary">Generate Report</button>
-            <button class="btn btn-secondary">Export to CSV</button>
-            <button class="btn btn-secondary">Print</button>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-title">Quick Stats — April 2026</div>
-          <div class="grid-2" style="gap:10px">
-            <div style="background:var(--surface2);border-radius:var(--radius-sm);padding:12px;text-align:center"><div class="inline-stat-val">₱189K</div><div class="inline-stat-label">Month Revenue</div></div>
-            <div style="background:var(--surface2);border-radius:var(--radius-sm);padding:12px;text-align:center"><div class="inline-stat-val">302</div><div class="inline-stat-label">Transactions</div></div>
-            <div style="background:var(--surface2);border-radius:var(--radius-sm);padding:12px;text-align:center"><div class="inline-stat-val">₱626</div><div class="inline-stat-label">Avg. Ticket Size</div></div>
-          </div>
-        </div>
-      </div>
-    </div>
-
   </div><!-- /content -->
 </div><!-- /main -->
 
@@ -775,8 +740,7 @@ const pageLabels = {
   customers: ['Customer Directory', 'CRM'],
   inventory: ['Inventory', 'Stock Management'],
   forecast: ['Sales Forecast', 'Predictive Analytics'],
-  architecture: ['System Design', 'Chapter 3 — Design'],
-  reports: ['Reports', 'Analytics']
+  architecture: ['System Design', 'Chapter 3 — Design']
 };
 
 function toggleSidebar() {

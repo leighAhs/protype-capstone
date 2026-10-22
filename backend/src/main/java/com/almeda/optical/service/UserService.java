@@ -10,6 +10,7 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class UserService {
@@ -25,9 +26,18 @@ public class UserService {
     return userRepository.findAll();
   }
 
+  @Transactional
   public Optional<User> findByCredentials(String username, String password) {
-    return userRepository.findByUsername(username)
-      .filter(user -> user.getPassword().equals(password));
+    if (username == null || password == null) return Optional.empty();
+    return userRepository.findByUsername(username.trim())
+      .filter(user -> PasswordHasher.matches(password, user.getPassword()))
+      .map(user -> {
+        if (!PasswordHasher.isEncoded(user.getPassword())) {
+          user.setPassword(PasswordHasher.hash(password));
+          userRepository.save(user);
+        }
+        return user;
+      });
   }
 
   public Optional<User> getUserById(int id) {
@@ -35,12 +45,12 @@ public class UserService {
   }
 
   public User createUser(String username, String password, String fullName, Role role) {
-    return userRepository.save(new User(null, username, password, fullName, role));
+    return userRepository.save(new User(null, username, PasswordHasher.hash(password), fullName, role));
   }
 
   public Optional<User> updateUser(int id, String username, String password, String fullName, Role role) {
     return userRepository.findById(id).map(existing -> {
-      String updatedPassword = password == null || password.isBlank() ? existing.getPassword() : password;
+      String updatedPassword = password == null || password.isBlank() ? existing.getPassword() : PasswordHasher.hash(password);
       existing.setUsername(username);
       existing.setPassword(updatedPassword);
       existing.setFullName(fullName);

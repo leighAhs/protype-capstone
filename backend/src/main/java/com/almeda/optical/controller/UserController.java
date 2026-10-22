@@ -3,142 +3,131 @@ package com.almeda.optical.controller;
 import com.almeda.optical.model.Role;
 import com.almeda.optical.model.User;
 import com.almeda.optical.model.UserActivityLog;
+import com.almeda.optical.service.AuthContext;
 import com.almeda.optical.service.UserService;
+import jakarta.servlet.http.HttpSession;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.CrossOrigin;
-import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/users")
-@CrossOrigin(origins = "*")
 public class UserController {
   private final UserService userService;
+  private final AuthContext authContext;
 
-  public UserController(UserService userService) {
+  public UserController(UserService userService, AuthContext authContext) {
     this.userService = userService;
+    this.authContext = authContext;
   }
 
   @GetMapping
-  public ResponseEntity<?> getUsers(@RequestHeader(value = "X-User-Role", defaultValue = "STAFF") String callerRole) {
-    if (!callerRole.equalsIgnoreCase("ADMIN")) {
-      return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", "Admin access required"));
-    }
-
-    List<Map<String, Object>> users = userService.getUsers().stream()
-      .map(this::toResponse)
-      .collect(Collectors.toList());
+  public ResponseEntity<?> getUsers(HttpSession session) {
+    authContext.requireAdmin(session);
+    List<Map<String, Object>> users = userService.getUsers().stream().map(this::toResponse).toList();
     return ResponseEntity.ok(users);
   }
 
   @GetMapping("/{userId}/activity")
-  public ResponseEntity<?> getUserActivity(@RequestHeader(value = "X-User-Role", defaultValue = "STAFF") String callerRole,
-                                           @RequestHeader(value = "X-User-Id", defaultValue = "-1") int callerId,
-                                           @PathVariable int userId) {
-    if (!callerRole.equalsIgnoreCase("ADMIN") && callerId != userId) {
-      return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", "Not authorized to view this activity log"));
+  public ResponseEntity<?> getUserActivity(HttpSession session, @PathVariable int userId) {
+    User caller = authContext.requireUser(session);
+    if (caller.getRole() != Role.ADMIN && caller.getId() != userId) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not authorized to view this activity log.");
     }
-
     List<Map<String, Object>> logs = userService.getActivityHistory(userId).stream()
-      .map(this::toActivityResponse)
-      .collect(Collectors.toList());
-
+        .map(this::toActivityResponse).toList();
     return ResponseEntity.ok(logs);
   }
 
   @PostMapping
-  public ResponseEntity<?> createUser(@RequestHeader(value = "X-User-Role", defaultValue = "STAFF") String callerRole,
-                                      @RequestHeader(value = "X-User-Id", defaultValue = "-1") int callerId,
-                                      @RequestBody UserPayload payload) {
-    if (!callerRole.equalsIgnoreCase("ADMIN")) {
-      return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", "Admin access required"));
-    }
-
+  public ResponseEntity<?> createUser(HttpSession session, @RequestBody UserPayload payload) {
+    User caller = authContext.requireAdmin(session);
     Role role = parseRole(payload.role());
-    if (role == null) {
-      return ResponseEntity.badRequest().body(Map.of("error", "Invalid role"));
+    if (role == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid role.");
+    validatePayload(payload, true);
+    try {
+      User created = userService.createUser(payload.username().trim(), payload.password(),
+          payload.displayName().trim(), role);
+      userService.logActivity(caller.getId(), "Created user account #" + created.getId());
+      return ResponseEntity.status(HttpStatus.CREATED).body(toResponse(created));
+    } catch (DataIntegrityViolationException exception) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT, "A user with this username already exists.");
     }
-
-    User created = userService.createUser(payload.username(), payload.password(), payload.displayName(), role);
-    userService.logActivity(created.getId(), "Account created by admin #" + callerId);
-    return ResponseEntity.status(HttpStatus.CREATED).body(toResponse(created));
   }
 
   @PutMapping("/{id}")
-  public ResponseEntity<?> updateUser(@RequestHeader(value = "X-User-Role", defaultValue = "STAFF") String callerRole,
-                                      @RequestHeader(value = "X-User-Id", defaultValue = "-1") int callerId,
-                                      @PathVariable int id,
+  public ResponseEntity<?> updateUser(HttpSession session, @PathVariable int id,
                                       @RequestBody UserPayload payload) {
-    if (!callerRole.equalsIgnoreCase("ADMIN") && callerId != id) {
-      return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", "Not authorized to update this user"));
+    User caller = authContext.requireUser(session);
+    boolean admin = caller.getRole() == Role.ADMIN;
+    if (!admin && caller.getId() != id) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not authorized to update this user.");
     }
-
-    Role role = parseRole(payload.role());
-    if (role == null) {
-      return ResponseEntity.badRequest().body(Map.of("error", "Invalid role"));
+    validatePayload(payload, false);
+    Role role;
+    if (admin) {
+      role = parseRole(payload.role());
+      if (role == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid role.");
+    } else {
+      role = caller.getRole();
     }
-
-    Optional<User> updated = userService.updateUser(id, payload.username(), payload.password(), payload.displayName(), role);
-    return updated
-      .map(user -> {
-        userService.logActivity(id, callerId == id ? "Profile updated" : "Updated by admin #" + callerId);
-        return ResponseEntity.ok(toResponse(user));
-      })
-      .orElseGet(() -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "User not found")));
+    try {
+      return userService.updateUser(id, payload.username().trim(), payload.password(),
+              payload.displayName().trim(), role)
+          .map(user -> {
+            userService.logActivity(id, caller.getId() == id ? "Profile updated" : "Updated by admin #" + caller.getId());
+            return ResponseEntity.ok(toResponse(user));
+          })
+          .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found."));
+    } catch (DataIntegrityViolationException exception) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT, "A user with this username already exists.");
+    }
   }
 
   @DeleteMapping("/{id}")
-  public ResponseEntity<?> deleteUser(@RequestHeader(value = "X-User-Role", defaultValue = "STAFF") String callerRole,
-                                      @RequestHeader(value = "X-User-Id", defaultValue = "-1") int callerId,
-                                      @PathVariable int id) {
-    if (!callerRole.equalsIgnoreCase("ADMIN")) {
-      return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", "Admin access required"));
+  public ResponseEntity<?> deleteUser(HttpSession session, @PathVariable int id) {
+    User caller = authContext.requireAdmin(session);
+    if (caller.getId() == id) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "You cannot delete the account you are signed in with.");
     }
-
     boolean removed = userService.deleteUser(id);
-    if (removed) {
-      userService.logActivity(callerId, "Deleted user account #" + id);
-      return ResponseEntity.ok(Map.of("success", true));
+    if (!removed) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found.");
+    userService.logActivity(caller.getId(), "Deleted user account #" + id);
+    return ResponseEntity.ok(Map.of("success", true));
+  }
+
+  private void validatePayload(UserPayload payload, boolean creating) {
+    if (payload.username() == null || payload.username().isBlank()
+        || payload.displayName() == null || payload.displayName().isBlank()
+        || (creating && (payload.password() == null || payload.password().isBlank()))) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+          "Username and display name are required; a password is required for new users.");
     }
-    return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "User not found"));
+    if (payload.password() != null && !payload.password().isBlank() && payload.password().length() < 12) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Passwords must be at least 12 characters.");
+    }
   }
 
   private Map<String, Object> toResponse(User user) {
-    return Map.of(
-      "id", user.getId(),
-      "username", user.getUsername(),
-      "displayName", user.getFullName(),
-      "role", user.getRole().name()
-    );
+    return Map.of("id", user.getId(), "username", user.getUsername(),
+        "displayName", user.getFullName(), "role", user.getRole().name());
   }
 
   private Map<String, Object> toActivityResponse(UserActivityLog log) {
-    return Map.of(
-      "id", log.getId(),
-      "description", log.getActivityDescription(),
-      "type", log.getActivityType(),
-      "timestamp", log.getEventTimestamp().toString()
-    );
+    return Map.of("id", log.getId(), "description", log.getActivityDescription(),
+        "type", log.getActivityType(), "timestamp", log.getEventTimestamp().toString());
   }
 
   private Role parseRole(String role) {
     if (role == null) return null;
     try {
       return Role.valueOf(role.toUpperCase());
-    } catch (IllegalArgumentException e) {
+    } catch (IllegalArgumentException exception) {
       return null;
     }
   }

@@ -50,6 +50,12 @@ public class Customer {
   @Column(name = "prescription_os")
   private String prescriptionOs;
 
+  @Column(name = "pd", length = 100)
+  private String pd;
+
+  @Column(name = "rx_by", length = 255)
+  private String rxBy;
+
   @Column(name = "created_at", nullable = false)
   private LocalDateTime createdAt;
 
@@ -178,6 +184,22 @@ public class Customer {
 
   public void setPrescriptionOs(String prescriptionOs) {
     this.prescriptionOs = prescriptionOs;
+  }
+
+  public String getPd() {
+    return pd;
+  }
+
+  public void setPd(String pd) {
+    this.pd = pd;
+  }
+
+  public String getRxBy() {
+    return rxBy;
+  }
+
+  public void setRxBy(String rxBy) {
+    this.rxBy = rxBy;
   }
 
   public LocalDateTime getCreatedAt() {

@@ -5,4 +5,10 @@ backend/target/
 .DS_Store
 .vscode/
 **/application.properties
-database/
+database/*
+!database/migrations/
+database/migrations/*
+!database/migrations/003_inventory_receiving_damage.sql
+!database/migrations/006_transaction_sms_notifications.sql
+!database/migrations/007_ready_for_pickup_sms.sql
+!database/migrations/013_pos_lens_pricing_and_prescription.sql

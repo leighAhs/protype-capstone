@@ -1,5 +1,6 @@
 package com.almeda.optical.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 
 import java.time.LocalDateTime;
@@ -23,20 +24,20 @@ public class InventoryProduct {
   @Column(name = "in_stock", nullable = false)
   private Integer inStock;
 
-  @Column(name = "reorder_point", nullable = false)
-  private Integer reorderPoint;
+  @Column(name = "reorder_point", nullable = false, updatable = false)
+  private Integer legacyReorderPoint = 0;
 
-  @Column(name = "stock_level_pct", nullable = false)
-  private Integer stockLevelPct;
+  @Column(name = "stock_level_pct", nullable = false, updatable = false)
+  private Integer legacyStockLevelPct = 0;
 
-  @Column(name = "stock_color")
-  private String stockColor;
+  @Column(name = "stock_color", updatable = false)
+  private String legacyStockColor;
 
   @Column(name = "last_updated")
   private String lastUpdated;
 
-  @Column(nullable = false)
-  private String status;
+  @Column(name = "status", nullable = false, updatable = false)
+  private String legacyStatus = "Tracked";
 
   @Column(name = "created_at", nullable = false)
   private LocalDateTime createdAt;
@@ -51,11 +52,11 @@ public class InventoryProduct {
     this.sku = sku;
     this.category = category;
     this.inStock = inStock;
-    this.reorderPoint = reorderPoint;
-    this.stockLevelPct = stockLevelPct;
-    this.stockColor = stockColor;
+    this.legacyReorderPoint = reorderPoint;
+    this.legacyStockLevelPct = stockLevelPct;
+    this.legacyStockColor = stockColor;
     this.lastUpdated = lastUpdated;
-    this.status = status;
+    this.legacyStatus = status;
     this.createdAt = createdAt;
   }
 
@@ -99,28 +100,9 @@ public class InventoryProduct {
     this.inStock = inStock;
   }
 
-  public Integer getReorderPoint() {
-    return reorderPoint;
-  }
-
+  @JsonIgnore
   public void setReorderPoint(Integer reorderPoint) {
-    this.reorderPoint = reorderPoint;
-  }
-
-  public Integer getStockLevelPct() {
-    return stockLevelPct;
-  }
-
-  public void setStockLevelPct(Integer stockLevelPct) {
-    this.stockLevelPct = stockLevelPct;
-  }
-
-  public String getStockColor() {
-    return stockColor;
-  }
-
-  public void setStockColor(String stockColor) {
-    this.stockColor = stockColor;
+    this.legacyReorderPoint = reorderPoint;
   }
 
   public String getLastUpdated() {
@@ -129,14 +111,6 @@ public class InventoryProduct {
 
   public void setLastUpdated(String lastUpdated) {
     this.lastUpdated = lastUpdated;
-  }
-
-  public String getStatus() {
-    return status;
-  }
-
-  public void setStatus(String status) {
-    this.status = status;
   }
 
   public LocalDateTime getCreatedAt() {
