@@ -35,10 +35,7 @@ public class UserController {
 
   @GetMapping("/{userId}/activity")
   public ResponseEntity<?> getUserActivity(HttpSession session, @PathVariable int userId) {
-    User caller = authContext.requireUser(session);
-    if (caller.getRole() != Role.ADMIN && caller.getId() != userId) {
-      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not authorized to view this activity log.");
-    }
+    authContext.requireAdmin(session);
     List<Map<String, Object>> logs = userService.getActivityHistory(userId).stream()
         .map(this::toActivityResponse).toList();
     return ResponseEntity.ok(logs);
@@ -46,52 +43,89 @@ public class UserController {
 
   @PostMapping
   public ResponseEntity<?> createUser(HttpSession session, @RequestBody UserPayload payload) {
-    User caller = authContext.requireAdmin(session);
+    User caller = authContext.requireSuperAdmin(session);
     Role role = parseRole(payload.role());
-    if (role == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid role.");
+    if (role == null || role == Role.SUPER_ADMIN) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+          "Only staff, cashier, and admin accounts can be created.");
+    }
     validatePayload(payload, true);
+    validateUniqueAccountFields(payload, null);
     try {
       User created = userService.createUser(payload.username().trim(), payload.password(),
           payload.displayName().trim(), role);
       userService.logActivity(caller.getId(), "Created user account #" + created.getId());
       return ResponseEntity.status(HttpStatus.CREATED).body(toResponse(created));
     } catch (DataIntegrityViolationException exception) {
-      throw new ResponseStatusException(HttpStatus.CONFLICT, "A user with this username already exists.");
+      throw new ResponseStatusException(HttpStatus.CONFLICT,
+          "That username is already in use. Choose a different username.");
     }
   }
 
   @PutMapping("/{id}")
   public ResponseEntity<?> updateUser(HttpSession session, @PathVariable int id,
                                       @RequestBody UserPayload payload) {
-    User caller = authContext.requireUser(session);
-    boolean admin = caller.getRole() == Role.ADMIN;
-    if (!admin && caller.getId() != id) {
-      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Not authorized to update this user.");
+    User sessionUser = authContext.requireUser(session);
+    boolean staffUpdatingOwnAccount = sessionUser.getRole() == Role.STAFF && sessionUser.getId() == id;
+    if (sessionUser.getRole() == Role.STAFF && !staffUpdatingOwnAccount) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Staff can only update their own account.");
+    }
+    User caller = staffUpdatingOwnAccount ? sessionUser : authContext.requireAdmin(session);
+    User existing = userService.getUserById(id)
+        .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found."));
+    if (staffUpdatingOwnAccount && existing.getRole() != Role.STAFF) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Staff can only update their own account.");
+    }
+    if (existing.getRole() == Role.SUPER_ADMIN && caller.getRole() != Role.SUPER_ADMIN) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only the super admin can update this account.");
     }
     validatePayload(payload, false);
-    Role role;
-    if (admin) {
-      role = parseRole(payload.role());
-      if (role == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid role.");
-    } else {
-      role = caller.getRole();
+    Role role = parseRole(payload.role());
+    if (role == null) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid role.");
     }
+    if (staffUpdatingOwnAccount && role != Role.STAFF) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Staff cannot change their account role.");
+    }
+    if (caller.getRole() != Role.SUPER_ADMIN && role != existing.getRole()) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only the super admin can change account roles.");
+    }
+    if (role == Role.SUPER_ADMIN && existing.getRole() != Role.SUPER_ADMIN) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid role.");
+    }
+    if (existing.getRole() == Role.SUPER_ADMIN && role != Role.SUPER_ADMIN) {
+      throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "The super admin role cannot be changed.");
+    }
+    validateUniqueAccountFields(payload, id);
     try {
       return userService.updateUser(id, payload.username().trim(), payload.password(),
               payload.displayName().trim(), role)
           .map(user -> {
-            userService.logActivity(id, caller.getId() == id ? "Profile updated" : "Updated by admin #" + caller.getId());
+            userService.logActivity(caller.getId(), caller.getId() == id
+                ? "Profile updated" : "Updated user account #" + id);
             return ResponseEntity.ok(toResponse(user));
           })
           .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found."));
     } catch (DataIntegrityViolationException exception) {
-      throw new ResponseStatusException(HttpStatus.CONFLICT, "A user with this username already exists.");
+      throw new ResponseStatusException(HttpStatus.CONFLICT,
+          "That username is already in use. Choose a different username.");
     }
   }
 
   @DeleteMapping("/{id}")
   public ResponseEntity<?> deleteUser(HttpSession session, @PathVariable int id) {
     User caller = authContext.requireAdmin(session);
+    User target = userService.getUserById(id)
+        .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found."));
+    if (target.getRole() == Role.SUPER_ADMIN) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "The super admin account cannot be deleted.");
+    }
+    if (target.getRole() == Role.ADMIN && caller.getRole() != Role.SUPER_ADMIN) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only super admin can delete admin accounts.");
+    }
+    if (target.getRole() == Role.STAFF && caller.getRole() != Role.SUPER_ADMIN) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only super admin can delete staff accounts.");
+    }
     if (caller.getId() == id) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "You cannot delete the account you are signed in with.");
     }
@@ -99,6 +133,12 @@ public class UserController {
     if (!removed) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found.");
     userService.logActivity(caller.getId(), "Deleted user account #" + id);
     return ResponseEntity.ok(Map.of("success", true));
+  }
+
+  @ExceptionHandler(ResponseStatusException.class)
+  public ResponseEntity<Map<String, String>> handleResponseStatusException(ResponseStatusException exception) {
+    String message = exception.getReason() == null ? exception.getStatusCode().toString() : exception.getReason();
+    return ResponseEntity.status(exception.getStatusCode()).body(Map.of("error", message));
   }
 
   private void validatePayload(UserPayload payload, boolean creating) {
@@ -110,6 +150,17 @@ public class UserController {
     }
     if (payload.password() != null && !payload.password().isBlank() && payload.password().length() < 12) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Passwords must be at least 12 characters.");
+    }
+  }
+
+  private void validateUniqueAccountFields(UserPayload payload, Integer excludedUserId) {
+    if (userService.usernameExists(payload.username().trim(), excludedUserId)) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT,
+          "That username is already in use. Choose a different username.");
+    }
+    if (userService.fullNameExists(payload.displayName().trim(), excludedUserId)) {
+      throw new ResponseStatusException(HttpStatus.CONFLICT,
+          "That display name is already in use. Choose a different name.");
     }
   }
 

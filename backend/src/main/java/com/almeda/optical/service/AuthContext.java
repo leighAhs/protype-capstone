@@ -27,8 +27,25 @@ public class AuthContext {
 
   public User requireAdmin(HttpSession session) {
     User user = requireUser(session);
-    if (user.getRole() != Role.ADMIN) {
+    if (user.getRole() != Role.ADMIN && user.getRole() != Role.SUPER_ADMIN) {
       throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Admin access required.");
+    }
+    return user;
+  }
+
+  public User requireTransactionAccess(HttpSession session) {
+    User user = requireUser(session);
+    if (user.getRole() != Role.ADMIN && user.getRole() != Role.SUPER_ADMIN
+        && user.getRole() != Role.CASHIER) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Transaction access required.");
+    }
+    return user;
+  }
+
+  public User requireSuperAdmin(HttpSession session) {
+    User user = requireUser(session);
+    if (user.getRole() != Role.SUPER_ADMIN) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Super admin access required.");
     }
     return user;
   }

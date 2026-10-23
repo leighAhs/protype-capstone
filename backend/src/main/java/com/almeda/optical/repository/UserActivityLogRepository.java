@@ -8,5 +8,7 @@ import java.util.List;
 
 @Repository
 public interface UserActivityLogRepository extends JpaRepository<UserActivityLog, Integer> {
+  List<UserActivityLog> findAllByOrderByEventTimestampDesc();
+
   List<UserActivityLog> findByUserIdOrderByEventTimestampDesc(int userId);
 }

@@ -26,6 +26,15 @@ public class Transaction {
   @Column(name = "customer_note", length = 300)
   private String customerNote;
 
+  @Column(name = "created_by_user_id")
+  private Integer createdByUserId;
+
+  @Column(name = "created_by_username", length = 100)
+  private String createdByUsername;
+
+  @Column(name = "created_by_display_name", length = 255)
+  private String createdByDisplayName;
+
   @Column(name = "sms_consent", nullable = false)
   private Boolean smsConsent = false;
 
@@ -153,6 +162,12 @@ public class Transaction {
   public void setCustomerId(Integer customerId) { this.customerId = customerId; }
   public String getCustomerNote() { return customerNote; }
   public void setCustomerNote(String customerNote) { this.customerNote = customerNote; }
+  public Integer getCreatedByUserId() { return createdByUserId; }
+  public void setCreatedByUserId(Integer createdByUserId) { this.createdByUserId = createdByUserId; }
+  public String getCreatedByUsername() { return createdByUsername; }
+  public void setCreatedByUsername(String createdByUsername) { this.createdByUsername = createdByUsername; }
+  public String getCreatedByDisplayName() { return createdByDisplayName; }
+  public void setCreatedByDisplayName(String createdByDisplayName) { this.createdByDisplayName = createdByDisplayName; }
   public boolean hasSmsConsent() { return Boolean.TRUE.equals(smsConsent); }
   public boolean getSmsConsent() { return hasSmsConsent(); }
   public void setSmsConsent(Boolean smsConsent) { this.smsConsent = Boolean.TRUE.equals(smsConsent); }

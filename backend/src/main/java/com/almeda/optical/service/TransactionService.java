@@ -37,9 +37,10 @@ import java.util.UUID;
 
 @Service
 public class TransactionService {
-  private static final Set<String> ITEM_TYPES = Set.of("PRESCRIPTION", "SUNGLASSES", "ONLY FRAME", "ACCESSORIES");
+  private static final Set<String> ITEM_TYPES =
+      Set.of("PRESCRIPTION", "SUNGLASSES", "ONLY FRAME", "ACCESSORIES", "KIDS", "CONTACT LENSES");
   private static final Set<String> HISTORICAL_ITEM_TYPES =
-      Set.of("PRESCRIPTION", "LENS ONLY", "SUNGLASSES", "ONLY FRAME");
+      Set.of("PRESCRIPTION", "LENS ONLY", "SUNGLASSES", "ONLY FRAME", "KIDS", "CONTACT LENSES");
   private static final Set<String> ITEM_STATUSES = Set.of("Processing", "Ready", "Completed");
   private static final Set<String> LENS_TYPES = Set.of("SV ORMA", "SV ORMA W TINT", "SV 1.5 MC",
       "SV 1.5 BLUE UV", "SV LIGHTWEIGHT", "SV POLYCARBONATE", "SV PHOTOCHROMIC GRAY, BROWN, GREEN",
@@ -136,6 +137,7 @@ public class TransactionService {
     }
 
     List<LineRequest> lines = validateLines(request.lines());
+    validateProductCategories(lines, itemType);
     if (framePrice != null && ("PRESCRIPTION".equals(itemType) || "ONLY FRAME".equals(itemType))) {
       if (lines.size() != 1) badRequest("A frame price and discount can only be applied to one frame line.");
       BigDecimal expectedLinePrice = framePrice
@@ -166,8 +168,13 @@ public class TransactionService {
           new CustomerPrescriptionService.PrescriptionUpdate(
               clean(request.prescriptionOd()) == null ? customer.getPrescriptionOd() : request.prescriptionOd(),
               clean(request.prescriptionOs()) == null ? customer.getPrescriptionOs() : request.prescriptionOs(),
+              clean(request.readingPower()) == null ? customer.getReadingPower() : request.readingPower(),
+              clean(request.prescriptionOdAstigmatism()) == null
+                  ? customer.getPrescriptionOdAstigmatism() : request.prescriptionOdAstigmatism(),
+              clean(request.prescriptionOsAstigmatism()) == null
+                  ? customer.getPrescriptionOsAstigmatism() : request.prescriptionOsAstigmatism(),
               clean(request.pd()) == null ? customer.getPd() : request.pd(),
-              clean(request.rxBy()) == null ? customer.getRxBy() : request.rxBy()), user);
+              clean(request.rxBy()) == null ? customer.getRxBy() : request.rxBy()), user, false);
     }
     Transaction transaction = new Transaction();
     transaction.setTxnId(txnId);
@@ -175,6 +182,7 @@ public class TransactionService {
     transaction.setTxTime(now.toLocalTime().withNano(0).format(DateTimeFormatter.ISO_LOCAL_TIME));
     transaction.setCustomerName(customer == null ? "Accessory Sale" : customer.getName());
     transaction.setCustomerId(customer == null ? null : customer.getId());
+    setCreator(transaction, user);
     transaction.setSmsConsent(Boolean.TRUE.equals(request.smsConsent()));
     transaction.setItems(lines.stream().map(LineRequest::name).reduce((first, second) -> first + ", " + second).orElse(""));
     transaction.setItemType(itemType);
@@ -214,6 +222,9 @@ public class TransactionService {
       item.setRefundedAmount(0.0);
       item.setPrescriptionOd(clean(request.prescriptionOd()));
       item.setPrescriptionOs(clean(request.prescriptionOs()));
+      item.setReadingPower(clean(request.readingPower()));
+      item.setPrescriptionOdAstigmatism(clean(request.prescriptionOdAstigmatism()));
+      item.setPrescriptionOsAstigmatism(clean(request.prescriptionOsAstigmatism()));
       item.setPd(clean(request.pd()));
       item.setItemType(itemType);
       item.setRxBy(clean(request.rxBy()));
@@ -227,6 +238,9 @@ public class TransactionService {
       inventoryService.deductForSale(line.product().getId(), line.item().getQuantity(),
           "POS sale " + txnId, line.item().getId(), user.getId());
     }
+    userActivityLogRepository.save(new UserActivityLog(null, user.getId(),
+        "Made a transaction - " + transactionTypeLabel(itemType),
+        "TRANSACTION_CREATE", now));
     return savedTransaction;
   }
 
@@ -290,6 +304,7 @@ public class TransactionService {
     transaction.setTxTime("00:00:00");
     transaction.setCustomerName(customer.getName());
     transaction.setCustomerId(customerId);
+    setCreator(transaction, user);
     transaction.setSmsConsent(false);
     transaction.setHistorical(true);
     String itemSummary = lines.stream().map(HistoricalLineRequest::itemName)
@@ -375,6 +390,7 @@ public class TransactionService {
     }
     String paymentMethod = validPaymentMethod(request.payment());
     List<LineRequest> lines = validateLines(request.lines());
+    validateProductCategories(lines, itemType);
     BigDecimal subtotal = lines.stream()
         .map(line -> money(line.unitPrice()).multiply(BigDecimal.valueOf(line.quantity())))
         .reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -389,6 +405,19 @@ public class TransactionService {
 
     Customer customer = customerRepository.findByIdForUpdate(customerId)
         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Customer not found."));
+    if (hasPrescriptionData(request)) {
+      customerPrescriptionService.update(customerId,
+          new CustomerPrescriptionService.PrescriptionUpdate(
+              clean(request.prescriptionOd()) == null ? customer.getPrescriptionOd() : request.prescriptionOd(),
+              clean(request.prescriptionOs()) == null ? customer.getPrescriptionOs() : request.prescriptionOs(),
+              clean(request.readingPower()) == null ? customer.getReadingPower() : request.readingPower(),
+              clean(request.prescriptionOdAstigmatism()) == null
+                  ? customer.getPrescriptionOdAstigmatism() : request.prescriptionOdAstigmatism(),
+              clean(request.prescriptionOsAstigmatism()) == null
+                  ? customer.getPrescriptionOsAstigmatism() : request.prescriptionOsAstigmatism(),
+              clean(request.pd()) == null ? customer.getPd() : request.pd(),
+              clean(request.rxBy()) == null ? customer.getRxBy() : request.rxBy()), user);
+    }
     String appendedItems = lines.stream().map(LineRequest::name)
         .reduce((first, second) -> first + ", " + second).orElse("");
     String updatedItems = blank(transaction.getItems()) ? appendedItems : transaction.getItems() + ", " + appendedItems;
@@ -413,6 +442,9 @@ public class TransactionService {
       item.setRefundedAmount(0.0);
       item.setPrescriptionOd(clean(request.prescriptionOd()));
       item.setPrescriptionOs(clean(request.prescriptionOs()));
+      item.setReadingPower(clean(request.readingPower()));
+      item.setPrescriptionOdAstigmatism(clean(request.prescriptionOdAstigmatism()));
+      item.setPrescriptionOsAstigmatism(clean(request.prescriptionOsAstigmatism()));
       item.setPd(clean(request.pd()));
       item.setItemType(itemType);
       item.setRxBy(clean(request.rxBy()));
@@ -445,7 +477,7 @@ public class TransactionService {
   @Transactional
   public StatusUpdateResult updateItemStatus(String txnId, String requestedStatus, User user) {
     String itemStatus = required(requestedStatus, "Item status is required.");
-    if (!Set.of("Processing", "Ready", "Completed", "Cancelled", "Voided").contains(itemStatus)) {
+    if (!Set.of("Processing", "Ready", "Completed", "Cancelled").contains(itemStatus)) {
       badRequest("Invalid item status.");
     }
     Transaction transaction = transactionRepository.findByTxnIdForUpdate(txnId)
@@ -460,12 +492,10 @@ public class TransactionService {
             || (transaction.getRemainingBalance() != null && transaction.getRemainingBalance() > 0))) {
       badRequest("Payment must be complete before completing this transaction.");
     }
-    if ("Returned".equalsIgnoreCase(transaction.getItemStatus())
-        && ("Cancelled".equals(itemStatus) || "Voided".equals(itemStatus))) {
-      badRequest("A fully returned sale cannot also be cancelled or voided.");
+    if ("Returned".equalsIgnoreCase(transaction.getItemStatus()) && "Cancelled".equals(itemStatus)) {
+      badRequest("A fully returned sale cannot also be cancelled.");
     }
-    if (("Cancelled".equals(itemStatus) || "Voided".equals(itemStatus))
-        && !isInactive(transaction.getItemStatus())) {
+    if ("Cancelled".equals(itemStatus) && !isInactive(transaction.getItemStatus())) {
       List<TransactionItem> lines = transactionItemRepository.findByTxnIdOrderById(txnId);
       if (lines.isEmpty()) badRequest("This legacy sale has no structured lines to safely restore to stock.");
       double previouslyReturnedValue = transaction.getReturnedAmount();
@@ -475,11 +505,11 @@ public class TransactionService {
       for (TransactionItem line : lines) {
         int restorable = line.getQuantity() - line.getQuantityReturned();
         if (restorable > 0 && line.getInventoryProductId() == null) {
-          badRequest("A sale line is not linked to an inventory product; the sale cannot be safely cancelled or voided.");
+          badRequest("A sale line is not linked to an inventory product; the sale cannot be safely cancelled.");
         }
         if (restorable > 0) {
-          inventoryService.restoreVoidedSale(line.getInventoryProductId(), restorable,
-              "Sale " + itemStatus.toLowerCase() + " " + txnId, line.getId(), user.getId());
+          inventoryService.restoreCancelledSale(line.getInventoryProductId(), restorable,
+              "Sale cancelled " + txnId, line.getId(), user.getId());
         }
         double lineRefund = Math.min(remainingRefund,
             money(line.getUnitPrice()).multiply(BigDecimal.valueOf(restorable)).doubleValue());
@@ -532,7 +562,7 @@ public class TransactionService {
         badRequest("A sale line is not linked to an inventory product; the sale cannot be safely cancelled.");
       }
       if (restorable > 0) {
-        inventoryService.restoreVoidedSale(line.getInventoryProductId(), restorable,
+        inventoryService.restoreCancelledSale(line.getInventoryProductId(), restorable,
             "Customer cancelled sale " + txnId, line.getId(), user.getId());
       }
       double lineValue = money(line.getUnitPrice()).multiply(BigDecimal.valueOf(restorable)).doubleValue();
@@ -722,7 +752,14 @@ public class TransactionService {
 
   private boolean hasPrescriptionData(SaleRequest request) {
     return !blank(request.prescriptionOd()) || !blank(request.prescriptionOs())
-        || !blank(request.pd()) || !blank(request.rxBy());
+        || !blank(request.readingPower()) || !blank(request.prescriptionOdAstigmatism())
+        || !blank(request.prescriptionOsAstigmatism()) || !blank(request.pd()) || !blank(request.rxBy());
+  }
+
+  private boolean hasPrescriptionData(PurchaseAdditionRequest request) {
+    return !blank(request.prescriptionOd()) || !blank(request.prescriptionOs())
+        || !blank(request.readingPower()) || !blank(request.prescriptionOdAstigmatism())
+        || !blank(request.prescriptionOsAstigmatism()) || !blank(request.pd()) || !blank(request.rxBy());
   }
 
   private List<LineRequest> validateLines(List<LineRequest> lines) {
@@ -745,6 +782,25 @@ public class TransactionService {
     return validated;
   }
 
+  private void validateProductCategories(List<LineRequest> lines, String itemType) {
+    String requiredCategory = switch (itemType) {
+      case "PRESCRIPTION", "ONLY FRAME" -> "Frames";
+      case "KIDS" -> "Kids";
+      case "SUNGLASSES" -> "Sunglasses";
+      case "ACCESSORIES" -> "Accessories";
+      case "CONTACT LENSES" -> "Contact Lenses";
+      default -> null;
+    };
+    if (requiredCategory == null) badRequest("Select a supported transaction item type.");
+    for (LineRequest line : lines) {
+      InventoryProduct product = inventoryProductRepository.findById(line.productId())
+          .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Selected product was not found."));
+      if (product.getCategory() == null || !requiredCategory.equalsIgnoreCase(product.getCategory().trim())) {
+        badRequest("Select a product from the " + requiredCategory + " category for this transaction.");
+      }
+    }
+  }
+
   private List<HistoricalLineRequest> validateHistoricalLines(List<HistoricalLineRequest> lines) {
     if (lines == null || lines.isEmpty()) badRequest("Add at least one historical purchase item.");
     List<HistoricalLineRequest> validated = new ArrayList<>();
@@ -753,7 +809,7 @@ public class TransactionService {
       String itemType = required(line.itemType(), "Select an item type for every historical purchase line.")
           .toUpperCase(Locale.ROOT);
       if (!HISTORICAL_ITEM_TYPES.contains(itemType)) {
-        badRequest("Select Prescription, Lens Only, Sunglasses, or Frame Only for every historical purchase line.");
+        badRequest("Select a supported type for every historical purchase line.");
       }
       String name = required(line.itemName(), "Enter an item name for every line.");
       if (name.length() > 255 || name.chars().anyMatch(Character::isISOControl)) {
@@ -903,6 +959,9 @@ public class TransactionService {
     transaction.setCustomerName(pending.getCustomerName());
     transaction.setCustomerId(pending.getCustomerId());
     transaction.setCustomerNote(pending.getCustomerNote());
+    transaction.setCreatedByUserId(pending.getCreatedByUserId());
+    transaction.setCreatedByUsername(pending.getCreatedByUsername());
+    transaction.setCreatedByDisplayName(pending.getCreatedByDisplayName());
     transaction.setItems(pending.getItems());
     transaction.setItemType(pending.getItemType());
     transaction.setAmount(pending.getAmount());
@@ -916,6 +975,24 @@ public class TransactionService {
     transaction.setStatus(pending.getStatus());
     transaction.setTxTime(pending.getTxTime());
     return transaction;
+  }
+
+  private static void setCreator(Transaction transaction, User user) {
+    transaction.setCreatedByUserId(user.getId());
+    transaction.setCreatedByUsername(user.getUsername());
+    transaction.setCreatedByDisplayName(user.getFullName());
+  }
+
+  private static String transactionTypeLabel(String itemType) {
+    return switch (itemType) {
+      case "PRESCRIPTION" -> "Prescription";
+      case "SUNGLASSES" -> "Sunglasses";
+      case "ONLY FRAME" -> "Only Frame";
+      case "ACCESSORIES" -> "Accessories";
+      case "KIDS" -> "Kids";
+      case "CONTACT LENSES" -> "Contact Lenses";
+      default -> itemType;
+    };
   }
 
   private static void badRequest(String message) {
@@ -947,7 +1024,16 @@ public class TransactionService {
   public record PurchaseAdditionRequest(String requestId, Integer customerId, String itemType,
                                         List<LineRequest> lines, String prescriptionOd,
                                         String prescriptionOs, String pd, String rxBy,
-                                        String payment, Double paymentAmount) {}
+                                        String payment, Double paymentAmount, String readingPower,
+                                        String prescriptionOdAstigmatism, String prescriptionOsAstigmatism) {
+    public PurchaseAdditionRequest(String requestId, Integer customerId, String itemType,
+                                  List<LineRequest> lines, String prescriptionOd,
+                                  String prescriptionOs, String pd, String rxBy,
+                                  String payment, Double paymentAmount) {
+      this(requestId, customerId, itemType, lines, prescriptionOd, prescriptionOs, pd, rxBy,
+          payment, paymentAmount, null, null, null);
+    }
+  }
   public record HistoricalLineRequest(String itemType, String itemName, String sku,
                                       Integer quantity, Double unitPrice) {}
   public record HistoricalPurchaseRequest(String requestId, String date, List<HistoricalLineRequest> lines) {}

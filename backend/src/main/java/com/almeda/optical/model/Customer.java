@@ -50,6 +50,15 @@ public class Customer {
   @Column(name = "prescription_os")
   private String prescriptionOs;
 
+  @Column(name = "reading_power", length = 100)
+  private String readingPower;
+
+  @Column(name = "prescription_od_astigmatism", length = 100)
+  private String prescriptionOdAstigmatism;
+
+  @Column(name = "prescription_os_astigmatism", length = 100)
+  private String prescriptionOsAstigmatism;
+
   @Column(name = "pd", length = 100)
   private String pd;
 
@@ -184,6 +193,30 @@ public class Customer {
 
   public void setPrescriptionOs(String prescriptionOs) {
     this.prescriptionOs = prescriptionOs;
+  }
+
+  public String getReadingPower() {
+    return readingPower;
+  }
+
+  public void setReadingPower(String readingPower) {
+    this.readingPower = readingPower;
+  }
+
+  public String getPrescriptionOdAstigmatism() {
+    return prescriptionOdAstigmatism;
+  }
+
+  public void setPrescriptionOdAstigmatism(String prescriptionOdAstigmatism) {
+    this.prescriptionOdAstigmatism = prescriptionOdAstigmatism;
+  }
+
+  public String getPrescriptionOsAstigmatism() {
+    return prescriptionOsAstigmatism;
+  }
+
+  public void setPrescriptionOsAstigmatism(String prescriptionOsAstigmatism) {
+    this.prescriptionOsAstigmatism = prescriptionOsAstigmatism;
   }
 
   public String getPd() {

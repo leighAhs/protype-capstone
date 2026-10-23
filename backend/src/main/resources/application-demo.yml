@@ -1,0 +1,27 @@
+server:
+  port: 8080
+  servlet:
+    session:
+      timeout: 30m
+      cookie:
+        http-only: true
+        same-site: lax
+        secure: ${ALMEDA_SESSION_COOKIE_SECURE:false}
+
+spring:
+  datasource:
+    url: ${ALMEDA_DB_URL:jdbc:mysql://127.0.0.1:3306/almeda_optical?useSSL=false&serverTimezone=UTC}
+    username: ${ALMEDA_DB_USERNAME:root}
+    password: ${ALMEDA_DB_PASSWORD:}
+    hikari:
+      connection-timeout: 5000
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQL8Dialect
+logging:
+  file:
+    name: logs/almeda-optical.log

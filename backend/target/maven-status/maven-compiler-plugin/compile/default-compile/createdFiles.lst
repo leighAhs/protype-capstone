@@ -14,18 +14,19 @@ com\almeda\optical\model\TransactionPurchaseRequest.class
 com\almeda\optical\repository\CustomerPrescriptionHistoryRepository.class
 com\almeda\optical\controller\ApiController$InventoryDetailsPayload.class
 com\almeda\optical\repository\InventoryPurchaseOrderLineRepository.class
+com\almeda\optical\service\AdminDataResetService.class
 com\almeda\optical\controller\AuthController.class
 com\almeda\optical\service\TransactionService$CustomerPurchaseLine.class
 com\almeda\optical\controller\SupplierEmailController$SendEmailRequest.class
 com\almeda\optical\controller\ApiController$PurchaseOrderLinePayload.class
 com\almeda\optical\controller\ApiController$PaymentStatusPayload.class
-com\almeda\optical\config\DataInitializer.class
 com\almeda\optical\controller\ApiController.class
 com\almeda\optical\controller\SupplierEmailController.class
 com\almeda\optical\model\Role.class
 com\almeda\optical\service\CustomerPrescriptionService$PrescriptionUpdate.class
 com\almeda\optical\repository\TransactionPaymentRepository.class
 com\almeda\optical\model\CustomerPrescriptionHistory.class
+com\almeda\optical\controller\AuditLogController$AuditEntry.class
 com\almeda\optical\repository\InventoryDamagedItemRepository.class
 com\almeda\optical\service\CustomerProfileService.class
 com\almeda\optical\service\CustomerPrescriptionService.class
@@ -34,6 +35,7 @@ com\almeda\optical\service\InventoryWorkflowService$DamagedItemView.class
 com\almeda\optical\repository\InventorySupplierReturnRepository.class
 com\almeda\optical\model\TransactionPayment.class
 com\almeda\optical\repository\TransactionSmsNotificationRepository.class
+com\almeda\optical\controller\ApiController$ResetRequest.class
 com\almeda\optical\repository\PendingTransactionRepository.class
 com\almeda\optical\model\UserActivityLog.class
 com\almeda\optical\controller\UserController.class
@@ -53,6 +55,7 @@ com\almeda\optical\service\CustomerProfileService$CustomerUpdate.class
 com\almeda\optical\model\InventoryDamagedItem.class
 com\almeda\optical\repository\InventoryPurchaseOrderRepository.class
 com\almeda\optical\service\TransactionService$EligibleTransaction.class
+com\almeda\optical\controller\ApiController$InventoryMovementResponse.class
 com\almeda\optical\controller\ApiController$InventoryReceiptPayload.class
 com\almeda\optical\service\UserService.class
 com\almeda\optical\controller\ApiController$CustomerNotePayload.class

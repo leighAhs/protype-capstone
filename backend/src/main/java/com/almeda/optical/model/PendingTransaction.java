@@ -52,6 +52,15 @@ public class PendingTransaction {
   @Column(name = "customer_note", length = 300)
   private String customerNote;
 
+  @Column(name = "created_by_user_id")
+  private Integer createdByUserId;
+
+  @Column(name = "created_by_username", length = 100)
+  private String createdByUsername;
+
+  @Column(name = "created_by_display_name", length = 255)
+  private String createdByDisplayName;
+
   private String status;
 
   @Column(name = "tx_time")
@@ -155,6 +164,30 @@ public class PendingTransaction {
 
   public void setCustomerNote(String customerNote) {
     this.customerNote = customerNote;
+  }
+
+  public Integer getCreatedByUserId() {
+    return createdByUserId;
+  }
+
+  public void setCreatedByUserId(Integer createdByUserId) {
+    this.createdByUserId = createdByUserId;
+  }
+
+  public String getCreatedByUsername() {
+    return createdByUsername;
+  }
+
+  public void setCreatedByUsername(String createdByUsername) {
+    this.createdByUsername = createdByUsername;
+  }
+
+  public String getCreatedByDisplayName() {
+    return createdByDisplayName;
+  }
+
+  public void setCreatedByDisplayName(String createdByDisplayName) {
+    this.createdByDisplayName = createdByDisplayName;
   }
 
   public String getStatus() {

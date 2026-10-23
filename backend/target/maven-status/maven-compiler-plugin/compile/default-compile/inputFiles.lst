@@ -2,6 +2,7 @@ C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\co
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\model\PendingTransaction.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\InventoryPurchaseOrderRepository.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\service\PasswordHasher.java
+C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\model\InventoryStaffRequest.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\model\Role.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\PendingTransactionRepository.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\TransactionSmsNotificationRepository.java
@@ -9,7 +10,9 @@ C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\co
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\InventoryReceiptRepository.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\UserRepository.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\InventoryProductRepository.java
+C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\controller\AuditLogController.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\TransactionRepository.java
+C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\InventoryStaffRequestRepository.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\CustomerRepository.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\CustomerPrescriptionHistoryRepository.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\controller\SupplierEmailController.java
@@ -26,6 +29,7 @@ C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\co
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\model\Transaction.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\service\CustomerPrescriptionService.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\model\TransactionSmsNotification.java
+C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\service\AdminDataResetService.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\model\InventoryReceipt.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\InventoryDamagedItemRepository.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\model\InventoryPurchaseOrderLine.java
@@ -34,7 +38,6 @@ C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\co
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\InventoryPurchaseOrderReturnRepository.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\ForecastMonthlyRepository.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\service\InventoryWorkflowService.java
-C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\config\DataInitializer.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\model\CustomerPrescriptionHistory.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\model\ForecastMonthly.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\InventoryMovementRepository.java
@@ -56,4 +59,5 @@ C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\co
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\model\UserActivityLog.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\controller\ApiController.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\service\GmailEmailService.java
+C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\controller\InventoryStaffRequestController.java
 C:\Users\leigh\OneDrive\Desktop\Github\protype-capstone\backend\src\main\java\com\almeda\optical\repository\TransactionItemRepository.java

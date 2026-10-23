@@ -84,16 +84,16 @@ public class InventoryService implements InventoryOperations {
   }
 
   @Transactional
-  public InventoryProduct restoreVoidedSale(Integer productId, Integer quantity, String notes,
-                                            Integer transactionItemId, Integer userId) {
-    int amount = positive(quantity, "Voided sale quantity must be greater than zero.");
+  public InventoryProduct restoreCancelledSale(Integer productId, Integer quantity, String notes,
+                                               Integer transactionItemId, Integer userId) {
+    int amount = positive(quantity, "Cancelled sale quantity must be greater than zero.");
     InventoryProduct product = lockProduct(productId);
     int before = product.getInStock();
     int after = addQuantity(before, amount);
     product.setInStock(after);
     updateStockDate(product, LocalDate.now());
     InventoryProduct saved = productRepository.save(product);
-    movementRepository.save(auditMovement(saved, transactionItemId, userId, "VOID", amount,
+    movementRepository.save(auditMovement(saved, transactionItemId, userId, "CANCEL", amount,
         before, after, notes));
     return saved;
   }

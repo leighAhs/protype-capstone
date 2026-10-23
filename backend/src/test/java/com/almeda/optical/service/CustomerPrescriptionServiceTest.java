@@ -72,6 +72,20 @@ class CustomerPrescriptionServiceTest {
   }
 
   @Test
+  void transactionPrescriptionSyncKeepsHistoryWithoutMislabelingItAsAStandaloneUpdate() {
+    Customer customer = customer(10, "-1.00", "+0.50");
+    when(customerRepository.findByIdForUpdate(10)).thenReturn(Optional.of(customer));
+    when(customerRepository.save(customer)).thenReturn(customer);
+
+    prescriptionService.update(10,
+        new CustomerPrescriptionService.PrescriptionUpdate("-1.25", "+0.75", null, null),
+        new User(3, "cashier", "hash", "Cashier", Role.CASHIER), false);
+
+    verify(historyRepository).save(any(CustomerPrescriptionHistory.class));
+    verifyNoInteractions(activityLogRepository);
+  }
+
+  @Test
   void preservesPDAndPrescriberChangesInTheHistorySnapshot() {
     Customer customer = customer(10, "-1.00", "+0.50");
     customer.setPd("63");
@@ -88,6 +102,34 @@ class CustomerPrescriptionServiceTest {
     verify(historyRepository).save(argThat(history -> "63".equals(history.getPreviousPd())
         && "Dr Fictional".equals(history.getPreviousRxBy())
         && "64".equals(history.getUpdatedPd()) && "Dr Sample".equals(history.getUpdatedRxBy())));
+  }
+
+  @Test
+  void preservesReadingPowerAndAstigmatismInTheCustomerAndHistorySnapshot() {
+    Customer customer = customer(10, "-1.00", "+0.50");
+    customer.setReadingPower("+1.00");
+    customer.setPrescriptionOdAstigmatism("-0.25 × 180");
+    customer.setPrescriptionOsAstigmatism("-0.50 × 175");
+    when(customerRepository.findByIdForUpdate(10)).thenReturn(Optional.of(customer));
+    when(customerRepository.save(customer)).thenReturn(customer);
+
+    CustomerPrescriptionService.PrescriptionResult result = prescriptionService.update(10,
+        new CustomerPrescriptionService.PrescriptionUpdate("-1.25", "+0.75", "+1.25",
+            "-0.50 × 180", "-0.75 × 175", "64", "Dr Sample"),
+        new User(3, "staff", "hash", "Staff", Role.STAFF));
+
+    assertEquals("+1.25", customer.getReadingPower());
+    assertEquals("-0.50 × 180", customer.getPrescriptionOdAstigmatism());
+    assertEquals("-0.75 × 175", customer.getPrescriptionOsAstigmatism());
+    assertEquals("+1.25", result.readingPower());
+    assertEquals("-0.50 × 180", result.prescriptionOdAstigmatism());
+    assertEquals("-0.75 × 175", result.prescriptionOsAstigmatism());
+    verify(historyRepository).save(argThat(history -> "+1.00".equals(history.getPreviousReadingPower())
+        && "-0.25 × 180".equals(history.getPreviousOdAstigmatism())
+        && "-0.50 × 175".equals(history.getPreviousOsAstigmatism())
+        && "+1.25".equals(history.getUpdatedReadingPower())
+        && "-0.50 × 180".equals(history.getUpdatedOdAstigmatism())
+        && "-0.75 × 175".equals(history.getUpdatedOsAstigmatism())));
   }
 
   @Test

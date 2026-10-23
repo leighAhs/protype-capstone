@@ -8,6 +8,7 @@ import com.almeda.optical.model.InventoryPurchaseOrderLine;
 import com.almeda.optical.model.InventoryPurchaseOrderReturn;
 import com.almeda.optical.model.InventoryReceipt;
 import com.almeda.optical.model.InventorySupplierReturn;
+import com.almeda.optical.model.UserActivityLog;
 import com.almeda.optical.repository.InventoryDamagedItemRepository;
 import com.almeda.optical.repository.InventoryMovementRepository;
 import com.almeda.optical.repository.InventoryProductRepository;
@@ -16,6 +17,7 @@ import com.almeda.optical.repository.InventoryPurchaseOrderRepository;
 import com.almeda.optical.repository.InventoryPurchaseOrderReturnRepository;
 import com.almeda.optical.repository.InventoryReceiptRepository;
 import com.almeda.optical.repository.InventorySupplierReturnRepository;
+import com.almeda.optical.repository.UserActivityLogRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,6 +28,7 @@ import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 @Service
 public class InventoryWorkflowService {
@@ -37,6 +40,7 @@ public class InventoryWorkflowService {
   private final InventoryReceiptRepository receiptRepository;
   private final InventoryDamagedItemRepository damagedItemRepository;
   private final InventorySupplierReturnRepository supplierReturnRepository;
+  private final UserActivityLogRepository userActivityLogRepository;
 
   public InventoryWorkflowService(InventoryProductRepository productRepository,
                                   InventoryMovementRepository movementRepository,
@@ -45,7 +49,8 @@ public class InventoryWorkflowService {
                                   InventoryPurchaseOrderReturnRepository purchaseOrderReturnRepository,
                                   InventoryReceiptRepository receiptRepository,
                                   InventoryDamagedItemRepository damagedItemRepository,
-                                  InventorySupplierReturnRepository supplierReturnRepository) {
+                                  InventorySupplierReturnRepository supplierReturnRepository,
+                                  UserActivityLogRepository userActivityLogRepository) {
     this.productRepository = productRepository;
     this.movementRepository = movementRepository;
     this.orderRepository = orderRepository;
@@ -54,6 +59,7 @@ public class InventoryWorkflowService {
     this.receiptRepository = receiptRepository;
     this.damagedItemRepository = damagedItemRepository;
     this.supplierReturnRepository = supplierReturnRepository;
+    this.userActivityLogRepository = userActivityLogRepository;
   }
 
   @Transactional
@@ -105,9 +111,11 @@ public class InventoryWorkflowService {
     order.setCreatedAt(LocalDateTime.now());
     InventoryPurchaseOrder savedOrder = orderRepository.saveAndFlush(order);
 
+    Map<Integer, String> productNames = new LinkedHashMap<>();
     for (Map.Entry<Integer, Integer> orderedProduct : orderedQuantityByProduct.entrySet()) {
       InventoryProduct product = productRepository.findById(orderedProduct.getKey())
           .orElseThrow(() -> notFound("Product not found: " + orderedProduct.getKey()));
+      productNames.put(product.getId(), product.getName());
       InventoryPurchaseOrderLine line = new InventoryPurchaseOrderLine();
       line.setPurchaseOrderId(savedOrder.getId());
       line.setInventoryProductId(product.getId());
@@ -118,6 +126,12 @@ public class InventoryWorkflowService {
       line.setReturnedQuantity(0);
       orderLineRepository.save(line);
     }
+    String orderedItems = orderedQuantityByProduct.entrySet().stream()
+        .map(entry -> productNames.get(entry.getKey()) + " x " + entry.getValue())
+        .collect(Collectors.joining(", "));
+    String description = "Created purchase order #" + savedOrder.getId()
+        + (supplier == null ? "" : " for " + supplier) + ": " + orderedItems + ".";
+    logInventoryActivity(userId, description);
     return orderView(savedOrder);
   }
 
@@ -127,16 +141,21 @@ public class InventoryWorkflowService {
   }
 
   @Transactional
-  public PurchaseOrderView cancelPurchaseOrder(Integer orderId) {
+  public PurchaseOrderView cancelPurchaseOrder(Integer orderId, Integer userId) {
     InventoryPurchaseOrder order = orderRepository.findByIdForUpdate(orderId)
         .orElseThrow(() -> notFound("Purchase order not found."));
     if ("Cancelled".equals(order.getStatus())) return orderView(order);
     List<InventoryPurchaseOrderLine> lines = orderLineRepository.findAllByPurchaseOrderIdOrderById(orderId);
-    if (!"Ordered".equals(order.getStatus()) || lines.stream().anyMatch(line -> line.getReceivedQuantity() > 0)) {
-      throw conflict("Only an order with no received quantities can be removed from pending orders.");
+    boolean hasUnreceivedQuantity = lines.stream().anyMatch(line ->
+        line.getOrderedQuantity() - line.getReceivedQuantity() > 0);
+    if (!hasUnreceivedQuantity) {
+      throw conflict("This purchase order has no unreceived quantities left to cancel.");
     }
     order.setStatus("Cancelled");
-    return orderView(orderRepository.save(order));
+    InventoryPurchaseOrder cancelledOrder = orderRepository.save(order);
+    String reference = order.getReference() == null ? "PO-" + order.getId() : order.getReference();
+    logInventoryActivity(userId, "Cancelled purchase order " + reference + ".");
+    return orderView(cancelledOrder);
   }
 
   @Transactional
@@ -186,6 +205,8 @@ public class InventoryWorkflowService {
     if (order.getSupplier() != null) notes += " from " + order.getSupplier();
     movementRepository.save(movement(product, userId, "PO_RECEIPT", amount, before, after,
         null, null, notes));
+    logInventoryActivity(userId, "Received " + amount + " x " + product.getName()
+        + " for purchase order " + reference + ".");
     updateOrderStatus(order);
     return orderView(order);
   }
@@ -200,9 +221,6 @@ public class InventoryWorkflowService {
 
     InventoryPurchaseOrder order = orderRepository.findByIdForUpdate(orderId)
         .orElseThrow(() -> notFound("Purchase order not found."));
-    if ("Cancelled".equals(order.getStatus())) {
-      throw conflict("A cancelled purchase order cannot be returned.");
-    }
     previous = purchaseOrderReturnRepository.findByIdempotencyKeyForUpdate(key).orElse(null);
     if (previous != null) return repeatPurchaseOrderReturn(previous, orderId, lineId, amount);
 
@@ -212,9 +230,9 @@ public class InventoryWorkflowService {
       throw badRequest("The selected line does not belong to this purchase order.");
     }
     int returned = returnedQuantity(line);
-    int returnable = line.getReceivedQuantity() - returned;
+    int returnable = line.getReceivedQuantity() - returned - cancelledReturnQuantity(line);
     if (amount > returnable) {
-      throw conflict("Supplier return quantity exceeds the unreturned received quantity.");
+      throw conflict("Supplier return quantity exceeds the quantity still eligible for return.");
     }
 
     InventoryProduct product = productRepository.findByIdForUpdate(line.getInventoryProductId())
@@ -242,7 +260,30 @@ public class InventoryWorkflowService {
     movementRepository.save(movement(product, userId, "PO_RETURN", -amount, sellableBefore,
         sellableBefore - amount, damagedBefore, damagedBefore,
         "Returned to supplier from purchase order " + reference));
-    updateOrderStatus(order);
+    logInventoryActivity(userId, "Returned " + amount + " x " + product.getName()
+        + " from purchase order " + reference + ".");
+    if (!"Cancelled".equals(order.getStatus())) updateOrderStatus(order);
+    return orderView(order);
+  }
+
+  @Transactional
+  public PurchaseOrderView cancelPurchaseOrderLineReturn(Integer orderId, Integer lineId, Integer userId) {
+    InventoryPurchaseOrder order = orderRepository.findByIdForUpdate(orderId)
+        .orElseThrow(() -> notFound("Purchase order not found."));
+    InventoryPurchaseOrderLine line = orderLineRepository.findByIdForUpdate(lineId)
+        .orElseThrow(() -> notFound("Purchase order line not found."));
+    if (!line.getPurchaseOrderId().equals(order.getId())) {
+      throw badRequest("The selected line does not belong to this purchase order.");
+    }
+    int cancelQuantity = Math.max(0,
+        line.getReceivedQuantity() - returnedQuantity(line) - cancelledReturnQuantity(line));
+    if (cancelQuantity > 0) {
+      line.setReturnCancelledQuantity(cancelledReturnQuantity(line) + cancelQuantity);
+      orderLineRepository.save(line);
+      String reference = order.getReference() == null ? "PO-" + order.getId() : order.getReference();
+      logInventoryActivity(userId, "Cancelled supplier return for " + cancelQuantity + " received unit(s) from "
+          + line.getProductNameSnapshot() + " on purchase order " + reference + ". Units remain in stock.");
+    }
     return orderView(order);
   }
 
@@ -278,6 +319,8 @@ public class InventoryWorkflowService {
     movementRepository.save(movement(product, userId, "DAMAGE", -amount, sellableBefore,
         sellableBefore - amount, damagedBefore, damagedBefore + amount,
         reason == null ? "Quarantined until supplier return is confirmed." : reason));
+    logInventoryActivity(userId, "Marked damaged: " + product.getName() + " (SKU " + product.getSku()
+        + "), quantity " + amount + ".");
     return damagedItemView(savedItem);
   }
 
@@ -295,8 +338,9 @@ public class InventoryWorkflowService {
         .orElseThrow(() -> notFound("Product not found."));
     previous = supplierReturnRepository.findByIdempotencyKeyForUpdate(key).orElse(null);
     if (previous != null) return repeatSupplierReturn(previous, damagedItemId, amount);
-    if (amount > item.getRemainingQuantity()) {
-      throw conflict("Supplier return quantity exceeds the remaining damaged quantity.");
+    int returnable = item.getRemainingQuantity() - item.getReturnCancelledQuantity();
+    if (amount > returnable) {
+      throw conflict("Supplier return quantity exceeds the quantity still eligible for return.");
     }
 
     int quantityBefore = product.getInStock();
@@ -322,6 +366,23 @@ public class InventoryWorkflowService {
     movementRepository.save(movement(product, userId, "SUPPLIER_RETURN", -amount,
         sellableBefore, sellableAfter, damagedBefore, damagedBefore - amount,
         "Returned to supplier from damaged record #" + item.getId()));
+    logInventoryActivity(userId, "Returned damaged item to supplier: " + item.getProductNameSnapshot()
+        + " (SKU " + item.getSkuSnapshot() + "), quantity " + amount + ".");
+    return damagedItemView(item);
+  }
+
+  @Transactional
+  public DamagedItemView cancelDamagedItemReturn(Integer damagedItemId, Integer userId) {
+    InventoryDamagedItem item = damagedItemRepository.findByIdForUpdate(damagedItemId)
+        .orElseThrow(() -> notFound("Damaged item record not found."));
+    int cancelQuantity = Math.max(0, item.getRemainingQuantity() - item.getReturnCancelledQuantity());
+    if (cancelQuantity > 0) {
+      item.setReturnCancelledQuantity(item.getReturnCancelledQuantity() + cancelQuantity);
+      damagedItemRepository.save(item);
+      logInventoryActivity(userId, "Cancelled supplier return for damaged item " + item.getProductNameSnapshot()
+          + " (SKU " + item.getSkuSnapshot() + "), quantity " + cancelQuantity
+          + ". Units remain quarantined.");
+    }
     return damagedItemView(item);
   }
 
@@ -351,7 +412,16 @@ public class InventoryWorkflowService {
         item.isStockCounted() ? -amount : 0, sellableBefore, sellableAfter,
         damagedBefore, damagedBefore - amount,
         "Written off remaining damaged stock from record #" + item.getId()));
+    logInventoryActivity(userId, "Disposed damaged item: " + item.getProductNameSnapshot()
+        + " (SKU " + item.getSkuSnapshot() + "), quantity " + amount + ".");
     return damagedItemView(item);
+  }
+
+  private void logInventoryActivity(Integer userId, String description) {
+    String persistedDescription = description.length() > 500
+        ? description.substring(0, 497) + "..." : description;
+    userActivityLogRepository.save(new UserActivityLog(
+        null, userId, persistedDescription, "INVENTORY", LocalDateTime.now()));
   }
 
   private PurchaseOrderView repeatReceipt(InventoryReceipt receipt, Integer lineId,
@@ -406,7 +476,7 @@ public class InventoryWorkflowService {
         .map(line -> new PurchaseOrderLineView(line.getId(), line.getInventoryProductId(),
             line.getSkuSnapshot(), line.getProductNameSnapshot(), line.getOrderedQuantity(),
             line.getReceivedQuantity(), line.getOrderedQuantity() - line.getReceivedQuantity(),
-            returnedQuantity(line), purchaseOrderLineStatus(line)))
+            returnedQuantity(line), cancelledReturnQuantity(line), purchaseOrderLineStatus(line)))
         .toList();
     return new PurchaseOrderView(order.getId(), order.getReference(), order.getSupplier(),
         order.getExpectedDate(), order.getStatus(), order.getCreatedAt(), lines);
@@ -415,6 +485,7 @@ public class InventoryWorkflowService {
   private DamagedItemView damagedItemView(InventoryDamagedItem item) {
     return new DamagedItemView(item.getId(), item.getInventoryProductId(), item.getSkuSnapshot(),
         item.getProductNameSnapshot(), item.getQuantity(), item.getRemainingQuantity(),
+        item.getReturnCancelledQuantity(),
         item.isStockCounted(), item.getNotes(), item.getCreatedAt());
   }
 
@@ -432,6 +503,10 @@ public class InventoryWorkflowService {
 
   private static int returnedQuantity(InventoryPurchaseOrderLine line) {
     return line.getReturnedQuantity() == null ? 0 : line.getReturnedQuantity();
+  }
+
+  private static int cancelledReturnQuantity(InventoryPurchaseOrderLine line) {
+    return line.getReturnCancelledQuantity() == null ? 0 : line.getReturnCancelledQuantity();
   }
 
   private static String purchaseOrderLineStatus(InventoryPurchaseOrderLine line) {
@@ -500,9 +575,10 @@ public class InventoryWorkflowService {
                                   LocalDateTime createdAt, List<PurchaseOrderLineView> lines) {}
   public record PurchaseOrderLineView(Integer id, Integer productId, String sku, String productName,
                                       Integer orderedQuantity, Integer receivedQuantity,
-                                      Integer remainingQuantity, Integer returnedQuantity,
+                                      Integer remainingQuantity, Integer returnedQuantity, Integer returnCancelledQuantity,
                                       String status) {}
   public record DamagedItemView(Integer id, Integer productId, String sku, String productName,
-                                Integer quantity, Integer remainingQuantity, boolean stockCounted, String notes,
+                                Integer quantity, Integer remainingQuantity, Integer returnCancelledQuantity,
+                                boolean stockCounted, String notes,
                                 LocalDateTime createdAt) {}
 }

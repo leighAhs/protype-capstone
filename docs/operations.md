@@ -28,18 +28,67 @@ and is audited as a `PO_RETURN` movement. Damaged units must continue to use the
 supplier-return workflow. Order and line statuses show requested, received, and returned
 progress without changing stock until a receipt or return is confirmed.
 
-Opening balances, purchase-order receipts, damage transfers, supplier returns, sales, voids,
-and customer returns are audited in `inventory_movements`. New movement records retain
-product SKU/name snapshots and the signed-in user ID where available. Existing products and
+Opening balances, purchase-order receipts, damage transfers, supplier returns, sales,
+cancellations, and customer returns are audited in `inventory_movements`. New movement records retain
+product SKU/name snapshots and the signed-in user ID where available. The history view resolves
+that ID to the account's display name and username; no additional schema change is needed for
+existing movement records. If an account was deleted or the movement has no recorded user ID,
+the account name cannot be recovered. Existing products and
 historical references are not rewritten when product details change. Movement records
 created before migration 003 may have no SKU/name snapshot; those remain linked to their
 product ID and are shown as legacy entries rather than being assigned a possibly incorrect
 current SKU/name.
 
-Signed-in Admin and Staff users can create purchase orders, record receipts, transfer stock
-to damaged quarantine, record supplier returns, and remove damaged items by writing them off.
-Only Admin users can add products or edit product names, SKUs, and categories; stock
-quantities are never editable in that form.
+Super Admin and Admin users can manage purchase orders, receipts, damaged stock, and product
+catalog details. Staff can only view the inventory catalog and submit a low-stock, restock, or
+damaged-item request with an optional quantity and note. Cashiers can read the product catalog
+needed to ring up sales, but cannot open or change inventory-management features. Requests are stored in
+`inventory_staff_requests` and appear in the notification list for every Admin and Super Admin;
+they never change stock or create an order. Staff cannot use sales, customer, account, purchase,
+receiving, or damaged-stock mutation endpoints.
+
+Super Admin is the single highest role. Only it can create Admin, Cashier, or Staff accounts. Admin users
+can manage existing non-Super-Admin accounts but cannot create accounts or edit/delete the
+Super Admin account. The Super Admin cannot be deleted or demoted through the application.
+Staff can open their profile from the account name in the sidebar and update only their own
+username, display name, and password; they cannot change their role or edit other accounts.
+Cashiers can create transactions and view transaction records. Transaction records are
+read-only for cashiers; customer management, transaction adjustments, inventory management,
+forecasting, and account-management features require an Admin or Super Admin account. Cashiers
+cannot call those protected backend operations directly either.
+`CASHIER` is stored in the existing `users.role` string column, so adding the role does not
+require a database migration.
+Migration `015_super_admin_inventory_staff_requests.sql` enforces at most one
+`SUPER_ADMIN` row and creates the request inbox. If there is already a trusted owner account,
+promote it directly in the database:
+
+```sql
+UPDATE `users` SET `role` = 'SUPER_ADMIN' WHERE `username` = 'your-owner-username';
+```
+
+Confirm exactly one row was updated and that the username is the trusted owner account. If
+there are no accounts yet, run migration `017_create_initial_super_admin.sql` instead. It
+creates a random initial password and returns it in a result row; save it securely before
+closing the database tool. Sign in with username `superadmin` and that password. The app
+upgrades the initial password to PBKDF2 after the first successful login. The random password
+is generated when the migration runs, so do not rerun it after creating the account.
+
+The application does not seed or create accounts at startup; the first Super Admin must be
+created in the database.
+Usernames and display names must be unique, ignoring capitalization and surrounding spaces.
+The account form checks for duplicates before submission, and the backend repeats the checks
+for both new accounts and edits.
+New-account forms require matching password and confirmation fields, then show an account
+review dialog before saving. Account passwords are stored as one-way hashes and cannot be
+viewed later; reset a password instead if the user has forgotten it. Deleting an account
+requires typing `confirm`. Only a Super Admin may delete an Admin account.
+The supplied database exports include a sample `Admin` account with username `Admin`, password
+`admin` (one export stores it as plain text; another stores its PBKDF2 hash). Migration
+`016_remove_dump_default_admin.sql` removes only those exact sample credentials. It will not
+remove the account if its password has changed. Apply it after migration 015 if you want to
+remove the sample login. The latest supplied export does not contain a `SUPER_ADMIN` account:
+it contains only this regular Admin account. Apply migrations 015 and 017 in order to create
+the first Super Admin if no trusted account exists.
 
 Inventory value is intentionally not shown until reliable product cost data exists.
 Demand-based suggestions compare forecast demand with sellable quantity only; they do not
@@ -48,9 +97,9 @@ apply a reorder-point buffer.
 ## Supplier email through Gmail API
 
 Placing an inventory order or recording damaged stock saves the record, then opens an editable
-email form. Staff enter the supplier's address and click **Send to supplier**. The backend
+email form. Admins enter the supplier's address and click **Send to supplier**. The backend
 refreshes its Google OAuth access token and sends the message with the Gmail API; no Gmail
-compose window is opened. A send failure is shown in the form, which remains open so staff can
+compose window is opened. A send failure is shown in the form, which remains open so an Admin can
 retry. The email is sent from the Google account that authorized the OAuth refresh token.
 
 ### One-time Google Cloud setup
@@ -88,8 +137,9 @@ deployment, use HTTPS and a secrets manager for these OAuth values.
 
 A successfully submitted POS sale deducts stock in the same database transaction that
 persists the customer (if supplied), transaction, and structured sale lines. Insufficient
-stock rejects the entire sale. A cancelled/voided sale restores only the units not already
-returned, with a separate `VOID` movement. Saleable returns add stock; damaged returns are
+stock rejects the entire sale. A cancelled sale restores only the units not already
+returned, with a separate `CANCEL` movement. New void requests are rejected; legacy voided
+records remain readable. Saleable returns add stock; damaged returns are
 audited but are not added to sellable on-hand. Both record a refund equal to the returned
 line quantity times its recorded unit price, and net net sales value is gross line revenue minus returned line value. Refunds are capped at
 payments already collected; when every line is returned, the remaining unpaid balance is
@@ -113,6 +163,9 @@ payments. New transactions and subsequent payments are also recorded in
 remaining balance (or a `Paid` status) as `LEGACY_OPENING` records; it cannot recreate the
 individual historical payment events. `Half Paid` legacy rows with no remaining balance are
 not backfilled or eligible for purchase additions because their balances cannot be established.
+Migration `019_transaction_creator_details.sql` stores the account ID, username, and display
+name that recorded each new POS transaction. Existing transactions are not backfilled because
+their original creator cannot be reliably inferred.
 
 Prescription edits are authorized through the server-side signed-in user session. The
 current customer prescription remains on the customer record, edits append before/after
@@ -122,10 +175,12 @@ prescription snapshots. Existing transaction snapshots and lines are not rewritt
 ## Authentication and initial setup
 
 The API uses server-side HTTP sessions; client-provided role and user-ID headers are not
-trusted. Existing plain-text passwords are verified once and upgraded to salted PBKDF2
-hashes on successful login. New passwords are stored hashed. For an empty database, set
-`ALMEDA_BOOTSTRAP_ADMIN_USERNAME` and `ALMEDA_BOOTSTRAP_ADMIN_PASSWORD` (at least 12
-characters) before first startup; no known default administrator password is created.
+trusted. User accounts are loaded only from the `users` database table; application startup
+does not create or seed accounts. Existing plain-text passwords are verified once and upgraded
+to salted PBKDF2 hashes on successful login. New passwords are stored hashed. Promote or create
+the trusted owner account directly in the database as described above. All POS, customer,
+purchase-order, receiving, and damaged-stock management actions are restricted to Admin and
+Super Admin sessions; Staff sessions are limited to inventory viewing and request submission.
 
 ## Transaction SMS
 
@@ -148,7 +203,7 @@ backend. Do not use an unapproved name; IPROG may reject it. The backend sends t
 number is the destination, not the sender name.
 
 In the POS, check the SMS-consent box only after the customer agrees to receive transactional
-messages, and provide a valid Philippine mobile number. The confirmation popup lets staff
+messages, and provide a valid Philippine mobile number. The confirmation popup lets an Admin
 choose whether to send the receipt, select a suggested processing-estimate or pickup message,
 and edit the optional text. The receipt always contains the transaction ID and total;
 prescription details are not included. When a consented transaction changes to Ready, the
@@ -158,7 +213,7 @@ The backend normalizes local `09...` numbers to `639...` and records consent and
 status. A queued response means IPROG accepted the request; it does not confirm carrier delivery. Each
 receipt and ready notification is recorded separately. SMS failure does not roll back a
 completed sale or status change; the POS reports the outcome separately.
-If a receipt was accepted for an incorrect number or the provider rejected it, staff can use
+If a receipt was accepted for an incorrect number or the provider rejected it, an Admin can use
 the transaction details' **Resend Receipt SMS** action after confirming the customer's correct
 number and consent. This is an explicit additional send and may use more credits or duplicate a
 message that IPROG already accepted.
@@ -181,7 +236,9 @@ Back up MariaDB/MySQL first, then apply migrations `001_inventory_pos_audit.sql`
 `008_customer_profile_prescription_history.sql`, `009_historical_customer_purchases.sql`, and
 `010_historical_item_details.sql`, `011_pending_transaction_cancellation_refunds.sql`, and
 `012_transaction_refund_status.sql`, `013_pos_lens_pricing_and_prescription.sql`, and
-`014_pending_transaction_customer_notes.sql` in order to
+`014_pending_transaction_customer_notes.sql`, `015_super_admin_inventory_staff_requests.sql`,
+`016_remove_dump_default_admin.sql`, `018_customer_prescription_reading_astigmatism.sql`, and
+`019_transaction_creator_details.sql` in order to
 the existing `almeda_optical` database before deploying the updated backend. Migration
 003 adds purchase-order, receipt, damaged-item, supplier-return, and movement snapshot fields
 and widens `inventory_movements.movement_type`; migration 004 adds purchase-order return
@@ -199,17 +256,23 @@ Verify inventory against a physical count if
 `inventory_products` and the legacy `inventory_stock` table disagree.
 
 Migration 008 adds PD and RX BY to customer profiles and prescription snapshots. Authorized
-staff and administrators can register and update customer profiles, record prescriptions,
+Admins and Super Admins can register and update customer profiles, record prescriptions,
 and review the customer's linked prescription and transaction history. This feature does not
 require importing customer lists or adding customer sample records.
+Customer registration accepts OD, OS, OD/OS astigmatism, reading power, and PD values. At the
+bottom of the Customer Directory and Inventory pages, only the Super Admin can reset all
+customer or inventory records after re-entering the account password. Customer resets remove
+prescription history and customer purchase-request links; inventory resets remove stock,
+movement, damaged-item, request, receiving, and purchase-order records. Transaction history is
+retained.
 Migration 009 marks manually encoded past purchases as historical. These entries appear only
 in the customer's history; they do not deduct stock, add payment events, send SMS, or affect
 live sales totals.
 Migration 010 adds an optional SKU to transaction item lines so manually recorded purchase
-history can retain a SKU when staff has one available.
-Migration 014 adds a 300-character customer note to live transactions. Staff can save a
+history can retain a SKU when the operator has one available.
+Migration 014 adds a 300-character customer note to live transactions. Admins can save a
 processing update without messaging the customer, or choose to send that note by SMS.
 Migration 011 adds refund and returned-value totals to legacy pending transactions so
 cancellations preserve the same refund tracking as standard transactions.
 Migration 012 adds a separate refund completion status to both transaction tables, so cancelled
-orders remain in the refund queue until staff confirms the customer has received the refund.
+orders remain in the refund queue until an Admin confirms the customer has received the refund.

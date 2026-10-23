@@ -9,7 +9,11 @@ async function checkResponse(response) {
     let message = `API request failed: ${response.status} ${response.statusText}`;
     try {
       const json = JSON.parse(text);
-      if (json?.error || json?.message || json?.detail) message = json.error || json.message || json.detail;
+      if (json?.detail || json?.message) {
+        message = json.detail || json.message;
+      } else if (json?.error && json.error !== response.statusText) {
+        message = json.error;
+      }
     } catch (_error) {
       if (text.trim().startsWith('<')) {
         message = 'API request failed: received HTML response from backend';
@@ -109,8 +113,36 @@ export async function fetchUserActivity(userId) {
   return await checkResponse(response);
 }
 
+export async function fetchAuditLogs() {
+  const response = await fetch(`${API_BASE}/audit-logs`, {
+    headers: { 'Content-Type': 'application/json' }
+  });
+  return await checkResponse(response);
+}
+
 export async function fetchInventory() {
   const response = await fetch(`${API_BASE}/inventory`);
+  return await checkResponse(response);
+}
+
+export async function createInventoryStaffRequest(request) {
+  const response = await fetch(`${API_BASE}/inventory/requests`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request)
+  });
+  return await checkResponse(response);
+}
+
+export async function fetchInventoryStaffRequests() {
+  const response = await fetch(`${API_BASE}/inventory/requests`);
+  return await checkResponse(response);
+}
+
+export async function resolveInventoryStaffRequest(requestId) {
+  const response = await fetch(`${API_BASE}/inventory/requests/${requestId}`, {
+    method: 'PUT'
+  });
   return await checkResponse(response);
 }
 
@@ -303,6 +335,22 @@ export async function createCustomer(customer) {
   return await checkResponse(response);
 }
 
+export async function deleteAllCustomers(password) {
+  return await checkResponse(await fetch(`${API_BASE}/customers`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password })
+  }));
+}
+
+export async function deleteAllInventory(password) {
+  return await checkResponse(await fetch(`${API_BASE}/inventory`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password })
+  }));
+}
+
 export async function createInventoryItem(item) {
   const response = await fetch(`${API_BASE}/inventory`, {
     method: 'POST',
@@ -366,6 +414,13 @@ export async function returnPurchaseOrderLine(orderId, lineId, quantity, idempot
   }));
 }
 
+export async function cancelPurchaseOrderLineReturn(orderId, lineId) {
+  return await checkResponse(await fetch(
+    `${API_BASE}/inventory/purchase-orders/${orderId}/lines/${lineId}/returns/cancel`, {
+      method: 'POST'
+    }));
+}
+
 export async function fetchDamagedItems() {
   return await checkResponse(await fetch(`${API_BASE}/inventory/damaged-items`));
 }
@@ -385,6 +440,13 @@ export async function returnDamagedToSupplier(damagedItemId, quantity, idempoten
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ quantity, idempotencyKey })
     }));
+}
+
+export async function cancelDamagedItemReturn(damagedItemId) {
+    return await checkResponse(await fetch(
+      `${API_BASE}/inventory/damaged-items/${damagedItemId}/supplier-returns/cancel`, {
+        method: 'POST'
+      }));
 }
 
 export async function removeDamagedItem(damagedItemId) {

@@ -229,9 +229,6 @@ function App() {
               <button className="btn btn-primary full-width">Sign In</button>
             </div>
           </form>
-          <div className="form-hint" style={{ marginTop: 14 }}>
-            Use <strong>admin / admin123</strong> or <strong>cashier / cashier123</strong> for testing.
-          </div>
         </div>
       </div>
     );

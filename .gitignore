@@ -1,6 +1,8 @@
 node_modules/
 dist/
 backend/target/
+build/
+distribution/
 .env
 .DS_Store
 .vscode/
@@ -12,3 +14,13 @@ database/migrations/*
 !database/migrations/006_transaction_sms_notifications.sql
 !database/migrations/007_ready_for_pickup_sms.sql
 !database/migrations/013_pos_lens_pricing_and_prescription.sql
+!database/migrations/015_super_admin_inventory_staff_requests.sql
+!database/migrations/016_remove_dump_default_admin.sql
+!database/migrations/017_create_initial_super_admin.sql
+!database/migrations/018_customer_prescription_reading_astigmatism.sql
+!database/migrations/019_transaction_creator_details.sql
+!database/migrations/020_premium_inventory_categories.sql
+!database/migrations/021_tom_ford_sunglasses.sql
+!database/migrations/022_crocs_kids_frames.sql
+!database/migrations/023_cancel_inventory_supplier_returns.sql
+!database/migrations/024_eyewear_accessories.sql

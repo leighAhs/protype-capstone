@@ -61,6 +61,9 @@ test('validates prescription field length and control characters', () => {
   assert.equal(validatePrescription({ prescriptionOd: '-1.00', prescriptionOs: '+0.50' }), '');
   assert.match(validatePrescription({ prescriptionOd: 'x'.repeat(101), prescriptionOs: '' }), /100 characters/);
   assert.match(validatePrescription({ prescriptionOd: '1\u0000', prescriptionOs: '' }), /control characters/);
+  assert.match(validatePrescription({ readingPower: 'x'.repeat(101) }), /Reading power must be 100 characters/);
+  assert.match(validatePrescription({ prescriptionOdAstigmatism: 'x'.repeat(101) }), /OD astigmatism must be 100 characters/);
+  assert.match(validatePrescription({ prescriptionOsAstigmatism: '1\u0000' }), /OS astigmatism.*control characters/);
   assert.match(validatePrescription({ pd: 'x'.repeat(101) }), /PD must be 100 characters/);
   assert.match(validatePrescription({ rxBy: 'x'.repeat(256) }), /RX BY must be 255 characters/);
 });

@@ -26,6 +26,9 @@ public class InventoryDamagedItem {
   @Column(name = "remaining_quantity", nullable = false)
   private Integer remainingQuantity;
 
+  @Column(name = "return_cancelled_quantity", nullable = false)
+  private Integer returnCancelledQuantity = 0;
+
   @Column(name = "stock_counted", nullable = false)
   private boolean stockCounted;
 
@@ -51,6 +54,8 @@ public class InventoryDamagedItem {
   public void setQuantity(Integer quantity) { this.quantity = quantity; }
   public Integer getRemainingQuantity() { return remainingQuantity; }
   public void setRemainingQuantity(Integer remainingQuantity) { this.remainingQuantity = remainingQuantity; }
+  public Integer getReturnCancelledQuantity() { return returnCancelledQuantity == null ? 0 : returnCancelledQuantity; }
+  public void setReturnCancelledQuantity(Integer returnCancelledQuantity) { this.returnCancelledQuantity = returnCancelledQuantity; }
   public boolean isStockCounted() { return stockCounted; }
   public void setStockCounted(boolean stockCounted) { this.stockCounted = stockCounted; }
   public String getNotes() { return notes; }

@@ -30,6 +30,9 @@ public class InventoryPurchaseOrderLine {
   @Column(name = "returned_quantity", nullable = false)
   private Integer returnedQuantity;
 
+  @Column(name = "return_cancelled_quantity", nullable = false)
+  private Integer returnCancelledQuantity = 0;
+
   public InventoryPurchaseOrderLine() {}
 
   public Integer getId() { return id; }
@@ -47,4 +50,6 @@ public class InventoryPurchaseOrderLine {
   public void setReceivedQuantity(Integer receivedQuantity) { this.receivedQuantity = receivedQuantity; }
   public Integer getReturnedQuantity() { return returnedQuantity; }
   public void setReturnedQuantity(Integer returnedQuantity) { this.returnedQuantity = returnedQuantity; }
+  public Integer getReturnCancelledQuantity() { return returnCancelledQuantity == null ? 0 : returnCancelledQuantity; }
+  public void setReturnCancelledQuantity(Integer returnCancelledQuantity) { this.returnCancelledQuantity = returnCancelledQuantity; }
 }

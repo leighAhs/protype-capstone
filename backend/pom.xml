@@ -17,6 +17,7 @@
 
   <properties>
     <java.version>17</java.version>
+    <build.output.directory>target</build.output.directory>
   </properties>
 
   <dependencies>
@@ -41,11 +42,29 @@
   </dependencies>
 
   <build>
+    <directory>${project.basedir}/${build.output.directory}</directory>
     <plugins>
+      <plugin>
+        <artifactId>maven-jar-plugin</artifactId>
+        <configuration>
+          <excludes>
+            <exclude>application.properties</exclude>
+          </excludes>
+        </configuration>
+      </plugin>
       <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
       </plugin>
     </plugins>
+    <resources>
+      <resource>
+        <directory>src/main/resources</directory>
+      </resource>
+      <resource>
+        <directory>${project.basedir}/../dist</directory>
+        <targetPath>static</targetPath>
+      </resource>
+    </resources>
   </build>
 </project>

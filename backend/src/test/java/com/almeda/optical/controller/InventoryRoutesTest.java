@@ -3,6 +3,10 @@ package com.almeda.optical.controller;
 import com.almeda.optical.repository.*;
 import com.almeda.optical.service.*;
 import com.almeda.optical.model.Customer;
+import com.almeda.optical.model.InventoryDamagedItem;
+import com.almeda.optical.model.InventoryMovement;
+import com.almeda.optical.model.InventoryPurchaseOrder;
+import com.almeda.optical.model.InventoryPurchaseOrderLine;
 import com.almeda.optical.model.Transaction;
 import com.almeda.optical.model.Role;
 import com.almeda.optical.model.User;
@@ -16,11 +20,13 @@ import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class InventoryRoutesTest {
   private MockMvc mockMvc;
   private InventoryPurchaseOrderRepository orders;
+  private InventoryPurchaseOrderLineRepository lines;
   private InventoryDamagedItemRepository damagedItems;
   private CustomerPrescriptionService customerPrescriptionService;
   private CustomerProfileService customerProfileService;
@@ -29,15 +35,31 @@ class InventoryRoutesTest {
   private PendingTransactionRepository pendingTransactionRepository;
   private CustomerRepository customerRepository;
   private IprogSmsService iprogSmsService;
+  private InventoryProductRepository products;
+  private InventoryService inventoryService;
+  private InventoryMovementRepository movements;
+  private UserRepository users;
+  private InventoryWorkflowService inventoryWorkflowService;
+  private AdminDataResetService adminDataResetService;
   private ApiController controller;
 
   @BeforeEach
   void setUp() {
-    UserRepository users = mock(UserRepository.class);
+    users = mock(UserRepository.class);
     when(users.findById(1)).thenReturn(java.util.Optional.of(
-        new User(1, "inventory-test", "unused", "Inventory Test", Role.STAFF)));
+        new User(1, "inventory-test", "unused", "Inventory Test", Role.ADMIN)));
+    when(users.findById(2)).thenReturn(java.util.Optional.of(
+        new User(2, "staff-test", "unused", "Staff Test", Role.STAFF)));
+    when(users.findById(3)).thenReturn(java.util.Optional.of(
+        new User(3, "cashier-test", "unused", "Cashier Test", Role.CASHIER)));
+    when(users.findById(4)).thenReturn(java.util.Optional.of(
+        new User(4, "super-admin-test", "unused", "Super Admin Test", Role.SUPER_ADMIN)));
+    when(users.findAll()).thenReturn(java.util.List.of(
+        new User(1, "inventory-test", "unused", "Inventory Test", Role.ADMIN),
+        new User(3, "cashier-test", "unused", "Cashier Test", Role.CASHIER)));
     AuthContext authContext = new AuthContext(users);
     orders = mock(InventoryPurchaseOrderRepository.class);
+    lines = mock(InventoryPurchaseOrderLineRepository.class);
     damagedItems = mock(InventoryDamagedItemRepository.class);
     customerPrescriptionService = mock(CustomerPrescriptionService.class);
     customerProfileService = mock(CustomerProfileService.class);
@@ -45,34 +67,42 @@ class InventoryRoutesTest {
     transactionRepository = mock(TransactionRepository.class);
     pendingTransactionRepository = mock(PendingTransactionRepository.class);
     customerRepository = mock(CustomerRepository.class);
+    products = mock(InventoryProductRepository.class);
+    inventoryService = mock(InventoryService.class);
+    movements = mock(InventoryMovementRepository.class);
     iprogSmsService = mock(IprogSmsService.class);
+    adminDataResetService = mock(AdminDataResetService.class);
     when(pendingTransactionRepository.findAll()).thenReturn(java.util.List.of());
+    when(transactionRepository.findAll()).thenReturn(java.util.List.of());
     when(orders.findAllByOrderByCreatedAtDescIdDesc()).thenReturn(java.util.List.of());
     when(damagedItems.findAllByOrderByCreatedAtDescIdDesc()).thenReturn(java.util.List.of());
-    InventoryWorkflowService inventoryWorkflowService = new InventoryWorkflowService(
+    inventoryWorkflowService = new InventoryWorkflowService(
         mock(InventoryProductRepository.class),
         mock(InventoryMovementRepository.class),
         orders,
-        mock(InventoryPurchaseOrderLineRepository.class),
+        lines,
         mock(InventoryPurchaseOrderReturnRepository.class),
         mock(InventoryReceiptRepository.class),
         damagedItems,
-        mock(InventorySupplierReturnRepository.class));
+        mock(InventorySupplierReturnRepository.class),
+        mock(UserActivityLogRepository.class));
 
     controller = new ApiController(authContext,
         customerRepository,
-        null,
-        null,
+        users,
+        products,
+        movements,
         transactionRepository,
         null,
         pendingTransactionRepository,
         null,
-        null,
+        inventoryService,
         inventoryWorkflowService,
         transactionService,
         customerPrescriptionService,
         customerProfileService,
-        iprogSmsService);
+        iprogSmsService,
+        adminDataResetService);
     mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
   }
 
@@ -82,6 +112,121 @@ class InventoryRoutesTest {
         .andExpect(status().isOk())
         .andExpect(content().json("[]"));
     verify(orders).findAllByOrderByCreatedAtDescIdDesc();
+  }
+
+  @Test
+  void superAdminCanAccessPendingOrderAndDamagedItemRoutes() throws Exception {
+    mockMvc.perform(get("/api/inventory/purchase-orders").sessionAttr("userId", 4))
+        .andExpect(status().isOk())
+        .andExpect(content().json("[]"));
+
+    mockMvc.perform(get("/api/inventory/damaged-items").sessionAttr("userId", 4))
+        .andExpect(status().isOk())
+        .andExpect(content().json("[]"));
+
+    verify(orders).findAllByOrderByCreatedAtDescIdDesc();
+    verify(damagedItems).findAllByOrderByCreatedAtDescIdDesc();
+  }
+
+  @Test
+  void superAdminCanCancelSupplierReturnsWithoutWritingOffInventory() throws Exception {
+    InventoryDamagedItem damagedItem = new InventoryDamagedItem();
+    setField(damagedItem, "id", 31);
+    damagedItem.setInventoryProductId(7);
+    damagedItem.setSkuSnapshot("FRM-7");
+    damagedItem.setProductNameSnapshot("Classic frame");
+    damagedItem.setQuantity(3);
+    damagedItem.setRemainingQuantity(3);
+    damagedItem.setReturnCancelledQuantity(0);
+    damagedItem.setStockCounted(true);
+    damagedItem.setNotes("Cracked");
+    damagedItem.setCreatedAt(java.time.LocalDateTime.now());
+    when(damagedItems.findByIdForUpdate(31)).thenReturn(java.util.Optional.of(damagedItem));
+    when(damagedItems.save(any())).thenAnswer(call -> call.getArgument(0));
+
+    InventoryPurchaseOrder order = new InventoryPurchaseOrder();
+    setField(order, "id", 11);
+    order.setReference("PO-11");
+    order.setStatus("Partially Received");
+    order.setCreatedAt(java.time.LocalDateTime.now());
+    when(orders.findByIdForUpdate(11)).thenReturn(java.util.Optional.of(order));
+
+    InventoryPurchaseOrderLine line = new InventoryPurchaseOrderLine();
+    setField(line, "id", 21);
+    line.setPurchaseOrderId(11);
+    line.setInventoryProductId(7);
+    line.setSkuSnapshot("FRM-7");
+    line.setProductNameSnapshot("Classic frame");
+    line.setOrderedQuantity(2);
+    line.setReceivedQuantity(1);
+    line.setReturnedQuantity(0);
+    line.setReturnCancelledQuantity(0);
+    when(orders.findById(11)).thenReturn(java.util.Optional.of(order));
+    when(lines.findByIdForUpdate(21)).thenReturn(java.util.Optional.of(line));
+    when(lines.findAllByPurchaseOrderIdOrderById(11)).thenReturn(java.util.List.of(line));
+    when(lines.save(any())).thenAnswer(call -> call.getArgument(0));
+
+    mockMvc.perform(post("/api/inventory/damaged-items/31/supplier-returns/cancel")
+            .sessionAttr("userId", 4))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.remainingQuantity").value(3))
+        .andExpect(jsonPath("$.returnCancelledQuantity").value(3));
+
+    mockMvc.perform(post("/api/inventory/purchase-orders/11/lines/21/returns/cancel")
+            .sessionAttr("userId", 4))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.lines[0].returnCancelledQuantity").value(1));
+
+    verify(damagedItems).save(damagedItem);
+    verify(lines).save(line);
+  }
+
+  @Test
+  void cashierCanViewTransactionRecordsButCannotManageInventory() throws Exception {
+    mockMvc.perform(get("/api/transactions").sessionAttr("userId", 3))
+        .andExpect(status().isOk())
+        .andExpect(content().json("[]"));
+
+    mockMvc.perform(get("/api/inventory/purchase-orders").sessionAttr("userId", 3))
+        .andExpect(status().isForbidden());
+
+    verify(transactionRepository).findAll();
+    verify(orders, never()).findAllByOrderByCreatedAtDescIdDesc();
+  }
+
+  @Test
+  void cashierCannotChangeTransactionStatus() throws Exception {
+    mockMvc.perform(put("/api/transactions/TXN-cashier/item-status")
+            .sessionAttr("userId", 3)
+            .contentType(APPLICATION_JSON)
+            .content("{\"itemStatus\":\"Ready\"}"))
+        .andExpect(status().isForbidden());
+
+    verifyNoInteractions(transactionService);
+  }
+
+  @Test
+  void stockMovementHistoryResolvesUserIdToTheAccountName() throws Exception {
+    when(inventoryService.history(9)).thenReturn(java.util.List.of(new InventoryMovement(
+        9, null, 3, "DAMAGE", -1, 10, 9, "Marked damaged", java.time.LocalDateTime.now())));
+
+    mockMvc.perform(get("/api/inventory/9/movements").sessionAttr("userId", 1))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].userId").value(3))
+        .andExpect(jsonPath("$[0].userDisplayName").value("Cashier Test"))
+        .andExpect(jsonPath("$[0].userUsername").value("cashier-test"))
+        .andExpect(jsonPath("$[0].userRole").value("CASHIER"));
+  }
+
+  @Test
+  void stockMovementHistoryKeepsUnresolvableActorIdWhenAccountIsUnavailable() throws Exception {
+    when(inventoryService.history(10)).thenReturn(java.util.List.of(new InventoryMovement(
+        10, null, 99, "SALE", -1, 5, 4, "POS sale", java.time.LocalDateTime.now())));
+
+    mockMvc.perform(get("/api/inventory/10/movements").sessionAttr("userId", 1))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].userId").value(99))
+        .andExpect(jsonPath("$[0].userDisplayName").value(org.hamcrest.Matchers.nullValue()));
   }
 
   @Test
@@ -143,7 +288,80 @@ class InventoryRoutesTest {
   }
 
   @Test
-  void customerRecordRoutesServeAuthorizedStaffData() throws Exception {
+  void customerRegistrationStoresAllPrescriptionFields() throws Exception {
+    when(customerProfileService.validate(any())).thenAnswer(call -> call.getArgument(0));
+    when(customerRepository.save(any())).thenAnswer(call -> call.getArgument(0));
+
+    mockMvc.perform(post("/api/customers")
+            .sessionAttr("userId", 1)
+            .contentType(APPLICATION_JSON)
+            .content("""
+                {
+                  "name":"Fictional Customer",
+                  "prescriptionOd":"-1.50 / -0.25 x 180",
+                  "prescriptionOs":"-1.25 / -0.50 x 175",
+                  "prescriptionOdAstigmatism":"-0.25 x 180",
+                  "prescriptionOsAstigmatism":"-0.50 x 175",
+                  "readingPower":"+1.00",
+                  "pd":"63mm"
+                }
+                """))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.prescriptionOd").value("-1.50 / -0.25 x 180"))
+        .andExpect(jsonPath("$.prescriptionOs").value("-1.25 / -0.50 x 175"))
+        .andExpect(jsonPath("$.prescriptionOdAstigmatism").value("-0.25 x 180"))
+        .andExpect(jsonPath("$.prescriptionOsAstigmatism").value("-0.50 x 175"))
+        .andExpect(jsonPath("$.readingPower").value("+1.00"))
+        .andExpect(jsonPath("$.pd").value("63mm"));
+
+    verify(customerPrescriptionService).recordInitial(any(Customer.class), any(User.class));
+  }
+
+  @Test
+  void bulkDataResetRequiresSuperAdminAndTheirPassword() throws Exception {
+    mockMvc.perform(delete("/api/customers")
+            .sessionAttr("userId", 1)
+            .contentType(APPLICATION_JSON)
+            .content("{\"password\":\"admin-password\"}"))
+        .andExpect(status().isForbidden());
+
+    mockMvc.perform(delete("/api/inventory")
+            .sessionAttr("userId", 4)
+            .contentType(APPLICATION_JSON)
+            .content("{\"password\":\"wrong-password\"}"))
+        .andExpect(status().isForbidden());
+
+    verifyNoInteractions(adminDataResetService);
+  }
+
+  @Test
+  void superAdminCanResetCustomersAndInventoryAfterPasswordConfirmation() throws Exception {
+    when(users.findById(4)).thenReturn(java.util.Optional.of(
+        new User(4, "super-admin-test", com.almeda.optical.service.PasswordHasher.hash("owner-password"),
+            "Super Admin Test", Role.SUPER_ADMIN)));
+    when(adminDataResetService.deleteAllCustomers(any())).thenReturn(12);
+    when(adminDataResetService.deleteAllInventory(any())).thenReturn(8);
+
+    mockMvc.perform(delete("/api/customers")
+            .sessionAttr("userId", 4)
+            .contentType(APPLICATION_JSON)
+            .content("{\"password\":\"owner-password\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.deletedCount").value(12));
+
+    mockMvc.perform(delete("/api/inventory")
+            .sessionAttr("userId", 4)
+            .contentType(APPLICATION_JSON)
+            .content("{\"password\":\"owner-password\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.deletedCount").value(8));
+
+    verify(adminDataResetService).deleteAllCustomers(any());
+    verify(adminDataResetService).deleteAllInventory(any());
+  }
+
+  @Test
+  void customerRecordRoutesServeAuthorizedAdminData() throws Exception {
     Customer customer = new Customer();
     customer.setId(7);
     customer.setName("Fictional Customer");
@@ -255,5 +473,30 @@ class InventoryRoutesTest {
     verify(transactionRepository, never()).save(any());
     verify(iprogSmsService).sendCustomerUpdate("TXN-note-sms", "09123456789",
         "Your glasses will be ready tomorrow.");
+  }
+
+  @Test
+  void staffCanOnlyReadInventoryAndCannotViewOperationalOrSalesData() throws Exception {
+    when(products.findAll()).thenReturn(java.util.List.of());
+
+    mockMvc.perform(get("/api/inventory").sessionAttr("userId", 2))
+        .andExpect(status().isOk())
+        .andExpect(content().json("[]"));
+
+    mockMvc.perform(get("/api/inventory/purchase-orders").sessionAttr("userId", 2))
+        .andExpect(status().isForbidden());
+
+    mockMvc.perform(get("/api/transactions").sessionAttr("userId", 2))
+        .andExpect(status().isForbidden());
+  }
+
+  private static void setField(Object target, String fieldName, Object value) {
+    try {
+      var field = target.getClass().getDeclaredField(fieldName);
+      field.setAccessible(true);
+      field.set(target, value);
+    } catch (ReflectiveOperationException exception) {
+      throw new AssertionError(exception);
+    }
   }
 }

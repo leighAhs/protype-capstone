@@ -24,6 +24,7 @@ class InventoryWorkflowServiceTest {
   private InventoryReceiptRepository receipts;
   private InventoryDamagedItemRepository damagedItems;
   private InventorySupplierReturnRepository supplierReturns;
+  private UserActivityLogRepository activityLogs;
   private InventoryWorkflowService service;
   private InventoryProduct product;
   private final List<InventoryPurchaseOrderLine> orderLines = new ArrayList<>();
@@ -43,8 +44,9 @@ class InventoryWorkflowServiceTest {
     receipts = mock(InventoryReceiptRepository.class);
     damagedItems = mock(InventoryDamagedItemRepository.class);
     supplierReturns = mock(InventorySupplierReturnRepository.class);
+    activityLogs = mock(UserActivityLogRepository.class);
     service = new InventoryWorkflowService(products, movements, orders, lines, purchaseOrderReturns, receipts,
-        damagedItems, supplierReturns);
+        damagedItems, supplierReturns, activityLogs);
 
     product = new InventoryProduct();
     product.setId(7);
@@ -129,6 +131,9 @@ class InventoryWorkflowServiceTest {
     assertEquals("Ordered", created.status());
     assertEquals(10, product.getInStock());
     assertEquals(0, created.lines().get(0).receivedQuantity());
+    verify(activityLogs).save(argThat(log -> log.getUserId() == 4
+        && log.getActivityType().equals("INVENTORY")
+        && log.getActivityDescription().contains("Created purchase order #11 for Supplier: Classic frame x 5.")));
 
     var afterReceipt = service.recordReceipt(11, 21, 2, "receipt-11-21-0-2", 4);
     assertEquals("Partially Received", afterReceipt.status());
@@ -151,22 +156,50 @@ class InventoryWorkflowServiceTest {
   }
 
   @Test
-  void cancelsOnlyOrdersWithNoReceivedQuantity() {
+  void cancelsOrderWithNoReceivedQuantity() {
     service.createPurchaseOrder(new InventoryWorkflowService.PurchaseOrderInput(null, null, null,
         List.of(new InventoryWorkflowService.PurchaseOrderLineInput(7, 2))), 4);
 
-    var cancelled = service.cancelPurchaseOrder(11);
+    var cancelled = service.cancelPurchaseOrder(11, 4);
 
     assertEquals("Cancelled", cancelled.status());
     assertEquals(10, product.getInStock());
     assertEquals(2, cancelled.lines().get(0).remainingQuantity());
     verify(orders).save(order);
+    verify(activityLogs).save(argThat(log -> log.getUserId() == 4
+        && log.getActivityDescription().contains("Cancelled purchase order PO-11")));
+  }
 
+  @Test
+  void cancelsUnreceivedRemainderOfPartiallyReceivedOrderWithoutChangingReceivedStock() {
+    service.createPurchaseOrder(new InventoryWorkflowService.PurchaseOrderInput(null, null, null,
+        List.of(new InventoryWorkflowService.PurchaseOrderLineInput(7, 2))), 4);
     orderLines.get(0).setReceivedQuantity(1);
-    order.setStatus("Partially Received");
+    order.setStatus("Legacy pending status");
+    product.setInStock(11);
+
+    var cancelled = service.cancelPurchaseOrder(11, 4);
+
+    assertEquals("Cancelled", cancelled.status());
+    assertEquals(1, cancelled.lines().get(0).receivedQuantity());
+    assertEquals(1, cancelled.lines().get(0).remainingQuantity());
+    assertEquals(11, product.getInStock());
+    verify(orders).save(order);
+  }
+
+  @Test
+  void rejectsCancellationWhenNoUnreceivedQuantityRemains() {
+    service.createPurchaseOrder(new InventoryWorkflowService.PurchaseOrderInput(null, null, null,
+        List.of(new InventoryWorkflowService.PurchaseOrderLineInput(7, 2))), 4);
+    orderLines.get(0).setReceivedQuantity(2);
+    order.setStatus("Received");
+
     ResponseStatusException exception = assertThrows(ResponseStatusException.class,
-        () -> service.cancelPurchaseOrder(11));
+        () -> service.cancelPurchaseOrder(11, 4));
+
     assertEquals(409, exception.getStatusCode().value());
+    assertEquals(10, product.getInStock());
+    verify(orders, never()).save(order);
   }
 
   @Test
@@ -228,6 +261,9 @@ class InventoryWorkflowServiceTest {
         && movement.getQuantity() == -3 && movement.getQuantityBefore() == 10
         && movement.getQuantityAfter() == 7 && movement.getDamagedQuantityBefore() == 0
         && movement.getDamagedQuantityAfter() == 3 && movement.getUserId() == 4));
+    verify(activityLogs).save(argThat(log -> log.getUserId() == 4
+        && log.getActivityType().equals("INVENTORY")
+        && log.getActivityDescription().contains("Marked damaged: Classic frame (SKU FRM-7), quantity 3")));
 
     var returned = service.returnToSupplier(31, 2, "supplier-return-31-3-2", 4);
     assertEquals(8, product.getInStock());
@@ -236,6 +272,8 @@ class InventoryWorkflowServiceTest {
         && movement.getQuantity() == -2 && movement.getQuantityBefore() == 7
         && movement.getQuantityAfter() == 7 && movement.getDamagedQuantityBefore() == 3
         && movement.getDamagedQuantityAfter() == 1 && movement.getUserId() == 4));
+    verify(activityLogs).save(argThat(log -> log.getUserId() == 4
+        && log.getActivityDescription().contains("Returned damaged item to supplier")));
 
     service.returnToSupplier(31, 2, "supplier-return-31-3-2", 4);
     assertEquals(1, damagedItem.getRemainingQuantity());
@@ -255,6 +293,61 @@ class InventoryWorkflowServiceTest {
         && movement.getQuantity() == -3 && movement.getQuantityBefore() == 7
         && movement.getQuantityAfter() == 7 && movement.getDamagedQuantityBefore() == 3
         && movement.getDamagedQuantityAfter() == 0 && movement.getUserId() == 4));
+  }
+
+  @Test
+  void cancellingDamagedSupplierReturnKeepsUnitsQuarantined() {
+    service.recordDamage(7, 3, "Cracked", 4);
+
+    var cancelled = service.cancelDamagedItemReturn(31, 4);
+
+    assertEquals(3, cancelled.remainingQuantity());
+    assertEquals(3, cancelled.returnCancelledQuantity());
+    assertEquals(10, product.getInStock());
+    verify(movements, times(1)).save(any(InventoryMovement.class));
+  }
+
+  @Test
+  void cancellingPurchaseOrderSupplierReturnKeepsReceivedUnitsInStock() {
+    service.createPurchaseOrder(new InventoryWorkflowService.PurchaseOrderInput(null, null, null,
+        List.of(new InventoryWorkflowService.PurchaseOrderLineInput(7, 2))), 4);
+    service.recordReceipt(11, 21, 1, "receipt-for-return-cancel", 4);
+
+    var cancelled = service.cancelPurchaseOrderLineReturn(11, 21, 4);
+
+    assertEquals(1, cancelled.lines().get(0).receivedQuantity());
+    assertEquals(0, cancelled.lines().get(0).returnedQuantity());
+    assertEquals(1, cancelled.lines().get(0).returnCancelledQuantity());
+    assertEquals(11, product.getInStock());
+  }
+
+  @Test
+  void cancelledPurchaseOrderCanReturnOnlyReceivedStockWithoutChangingCancelledStatus() {
+    service.createPurchaseOrder(new InventoryWorkflowService.PurchaseOrderInput(null, null, null,
+        List.of(new InventoryWorkflowService.PurchaseOrderLineInput(7, 2))), 4);
+    service.recordReceipt(11, 21, 1, "receipt-before-po-cancel", 4);
+    service.cancelPurchaseOrder(11, 4);
+
+    var returned = service.returnPurchaseOrderLine(11, 21, 1, "return-after-po-cancel", 4);
+
+    assertEquals("Cancelled", returned.status());
+    assertEquals(1, returned.lines().get(0).returnedQuantity());
+    assertEquals(0, returned.lines().get(0).returnCancelledQuantity());
+    assertEquals(10, product.getInStock());
+  }
+
+  @Test
+  void cancelledDamagedReturnCannotBeSubmittedAsASupplierReturn() {
+    service.recordDamage(7, 3, "Cracked", 4);
+    service.cancelDamagedItemReturn(31, 4);
+
+    ResponseStatusException exception = assertThrows(ResponseStatusException.class,
+        () -> service.returnToSupplier(31, 1, "return-after-cancel", 4));
+
+    assertEquals(409, exception.getStatusCode().value());
+    assertEquals(3, damagedItem.getRemainingQuantity());
+    assertEquals(3, damagedItem.getReturnCancelledQuantity());
+    assertEquals(10, product.getInStock());
   }
 
   @Test

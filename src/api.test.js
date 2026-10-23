@@ -2,12 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createTransaction,
+  createInventoryStaffRequest,
+  fetchInventoryStaffRequests,
+  fetchAuditLogs,
   fetchInventory,
+  deleteAllCustomers,
+  deleteAllInventory,
   markTransactionRefunded,
   fetchCustomerPurchaseHistory,
   fetchCustomerPrescriptionHistory,
   resendTransactionReceiptSms,
   returnPurchaseOrderLine,
+  cancelPurchaseOrderLineReturn,
+  cancelDamagedItemReturn,
   cancelPurchaseOrder,
   removeDamagedItem,
   sendSupplierEmail,
@@ -15,8 +22,34 @@ import {
   saveTransactionCustomerNote,
   sendTransactionCustomerUpdateSms,
   updateCustomer,
-  recordHistoricalCustomerPurchase
+  recordHistoricalCustomerPurchase,
+  resolveInventoryStaffRequest
 } from './api.js';
+
+test('bulk customer and inventory resets require a password in the request body', async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    return new Response(JSON.stringify({ deletedCount: 4 }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  };
+
+  try {
+    assert.deepEqual(await deleteAllCustomers('customer-pass'), { deletedCount: 4 });
+    assert.deepEqual(await deleteAllInventory('inventory-pass'), { deletedCount: 4 });
+    assert.equal(requests[0].url, '/api/customers');
+    assert.equal(requests[0].options.method, 'DELETE');
+    assert.deepEqual(JSON.parse(requests[0].options.body), { password: 'customer-pass' });
+    assert.equal(requests[1].url, '/api/inventory');
+    assert.equal(requests[1].options.method, 'DELETE');
+    assert.deepEqual(JSON.parse(requests[1].options.body), { password: 'inventory-pass' });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test('unauthorized API responses notify the app that its session expired', async () => {
   const originalFetch = globalThis.fetch;
@@ -40,6 +73,20 @@ test('unauthorized API responses notify the app that its session expired', async
   }
 });
 
+test('API errors prefer the backend detail over the generic HTTP status label', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(
+    JSON.stringify({ error: 'Conflict', detail: 'This purchase order has no unreceived quantities left to cancel.' }),
+    { status: 409, statusText: 'Conflict', headers: { 'Content-Type': 'application/json' } }
+  );
+
+  try {
+    await assert.rejects(fetchInventory(), /no unreceived quantities left to cancel/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('purchase-order returns post line quantity and an idempotency key', async () => {
   const originalFetch = globalThis.fetch;
   let request;
@@ -60,6 +107,105 @@ test('purchase-order returns post line quantity and an idempotency key', async (
       quantity: 2,
       idempotencyKey: 'po-return-12-34'
     });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('cancelling a purchase-order supplier return uses its dedicated endpoint', async () => {
+  const originalFetch = globalThis.fetch;
+  let request;
+  globalThis.fetch = async (url, options) => {
+    request = { url, options };
+    return new Response(JSON.stringify({ id: 12 }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  };
+
+  try {
+    await cancelPurchaseOrderLineReturn(12, 34);
+    assert.equal(request.url, '/api/inventory/purchase-orders/12/lines/34/returns/cancel');
+    assert.equal(request.options.method, 'POST');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('cancelling a damaged-item supplier return uses its dedicated endpoint', async () => {
+  const originalFetch = globalThis.fetch;
+  let request;
+  globalThis.fetch = async (url, options) => {
+    request = { url, options };
+    return new Response(JSON.stringify({ id: 12 }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  };
+
+  try {
+    await cancelDamagedItemReturn(12);
+    assert.equal(request.url, '/api/inventory/damaged-items/12/supplier-returns/cancel');
+    assert.equal(request.options.method, 'POST');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('staff inventory requests submit notes and admins can load and resolve them', async () => {
+  const originalFetch = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url, options });
+    return new Response(JSON.stringify({ id: 17, status: 'NEW' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  };
+
+  try {
+    await createInventoryStaffRequest({
+      requestType: 'DAMAGED',
+      productId: 5,
+      quantity: 1,
+      note: 'Lens is scratched.'
+    });
+    await fetchInventoryStaffRequests();
+    await resolveInventoryStaffRequest(17);
+
+    assert.equal(requests[0].url, '/api/inventory/requests');
+    assert.equal(requests[0].options.method, 'POST');
+    assert.deepEqual(JSON.parse(requests[0].options.body), {
+      requestType: 'DAMAGED',
+      productId: 5,
+      quantity: 1,
+      note: 'Lens is scratched.'
+    });
+    assert.equal(requests[1].url, '/api/inventory/requests');
+    assert.equal(requests[1].options.method, undefined);
+    assert.equal(requests[2].url, '/api/inventory/requests/17');
+    assert.equal(requests[2].options.method, 'PUT');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('audit log history uses the dedicated audit endpoint', async () => {
+  const originalFetch = globalThis.fetch;
+  let request;
+  globalThis.fetch = async (url, options = {}) => {
+    request = { url, options };
+    return new Response(JSON.stringify([{ id: 1, description: 'Logged in' }]), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  };
+
+  try {
+    const logs = await fetchAuditLogs();
+    assert.deepEqual(logs, [{ id: 1, description: 'Logged in' }]);
+    assert.equal(request.url, '/api/audit-logs');
+    assert.equal(request.options.method, undefined);
   } finally {
     globalThis.fetch = originalFetch;
   }

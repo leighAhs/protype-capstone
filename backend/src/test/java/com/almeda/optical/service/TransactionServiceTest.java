@@ -59,6 +59,16 @@ class TransactionServiceTest {
   }
 
   @Test
+  void rejectsVoidingASaleAndDoesNotChangeItsStock() {
+    ResponseStatusException exception = assertThrows(ResponseStatusException.class,
+        () -> transactionService.updateItemStatus("TXN-no-void", "Voided",
+            new User(2, "admin", "hash", "Admin", Role.ADMIN)));
+
+    assertEquals(400, exception.getStatusCode().value());
+    verifyNoInteractions(inventoryService, itemRepository, transactionRepository);
+  }
+
+  @Test
   void savesStructuredLinesAndDeductsStockOnceForAnIdempotentRequest() {
     String requestId = "2468abcd-transaction";
     InventoryProduct product = product(5);
@@ -103,6 +113,9 @@ class TransactionServiceTest {
     assertEquals("Deposit", result.getStatus());
     assertEquals(30.0, result.getRemainingBalance());
     assertEquals("Test product", result.getItems());
+    assertEquals(2, result.getCreatedByUserId());
+    assertEquals("cashier", result.getCreatedByUsername());
+    assertEquals("Cashier", result.getCreatedByDisplayName());
     assertEquals("-1.25", result.getPrescriptionOd());
     assertEquals("-0.50", result.getPrescriptionOs());
     assertEquals("+1.00", result.getReadingPower());
@@ -111,13 +124,23 @@ class TransactionServiceTest {
     assertEquals("SV ORMA", result.getLensType());
     assertEquals(15.0, result.getLensPrice());
     assertEquals(5.0, result.getFrameDiscount());
+    verify(customerPrescriptionService).update(eq(20), argThat(prescription ->
+        "+1.00".equals(prescription.readingPower())
+            && "-0.25 × 180".equals(prescription.prescriptionOdAstigmatism())
+            && "-0.50 × 175".equals(prescription.prescriptionOsAstigmatism())), eq(user), eq(false));
     verify(itemRepository).saveAndFlush(argThat(line -> line.getInventoryProductId() == 3
         && line.getQuantity() == 2 && line.getUnitPrice() == 22.5 && line.getLineTotal() == 45.0
         && "-1.25".equals(line.getPrescriptionOd()) && "-0.50".equals(line.getPrescriptionOs())
+        && "+1.00".equals(line.getReadingPower())
+        && "-0.25 × 180".equals(line.getPrescriptionOdAstigmatism())
+        && "-0.50 × 175".equals(line.getPrescriptionOsAstigmatism())
         && "63".equals(line.getPd()) && "Dr Test".equals(line.getRxBy())));
     verify(inventoryService).deductForSale(3, 2, "POS sale TXN-" + requestId, 60, 2);
     verify(paymentRepository).save(argThat(payment -> payment.getAmount() == 15.0
         && payment.getPaymentKind().equals("PAYMENT")));
+    verify(activityLogRepository).save(argThat(log ->
+        log.getActivityDescription().equals("Made a transaction - Prescription")
+            && log.getActivityType().equals("TRANSACTION_CREATE")));
 
     when(transactionRepository.findByTxnId("TXN-" + requestId)).thenReturn(Optional.of(saved));
     assertSame(saved, transactionService.create(request, user));
@@ -227,6 +250,7 @@ class TransactionServiceTest {
     existingCustomer.setName("Maha Blanca");
     existingCustomer.setTotalSpend(100.0);
     InventoryProduct product = product(5);
+    product.setCategory("Sunglasses");
     when(transactionRepository.findByTxnId("TXN-selected-customer-request")).thenReturn(Optional.empty());
     when(productRepository.findById(3)).thenReturn(Optional.of(product));
     when(customerRepository.findByIdForUpdate(35)).thenReturn(Optional.of(existingCustomer));
@@ -255,6 +279,64 @@ class TransactionServiceTest {
     assertEquals("Maha Blanca", result.getCustomerName());
     assertEquals(120.0, existingCustomer.getTotalSpend());
     verify(customerRepository).findByIdForUpdate(35);
+  }
+
+  @Test
+  void createsAContactLensTransactionWithOnlyTheCustomerName() {
+    String requestId = "contact-lens-request";
+    InventoryProduct product = product(8);
+    product.setCategory("Contact Lenses");
+    when(transactionRepository.findByTxnId("TXN-" + requestId)).thenReturn(Optional.empty());
+    when(productRepository.findById(3)).thenReturn(Optional.of(product));
+    when(customerRepository.findFirstByNameIgnoreCaseAndContactNumber("Ari Vega", null))
+        .thenReturn(Optional.empty());
+    when(customerRepository.saveAndFlush(any(Customer.class))).thenAnswer(invocation -> {
+      Customer customer = invocation.getArgument(0);
+      customer.setId(41);
+      return customer;
+    });
+    when(transactionRepository.saveAndFlush(any(Transaction.class))).thenAnswer(invocation -> {
+      Transaction transaction = invocation.getArgument(0);
+      transaction.setId(51);
+      return transaction;
+    });
+    when(itemRepository.saveAndFlush(any(TransactionItem.class))).thenAnswer(invocation -> {
+      TransactionItem item = invocation.getArgument(0);
+      item.setId(61);
+      return item;
+    });
+    when(inventoryService.deductForSale(anyInt(), anyInt(), anyString(), anyInt(), anyInt()))
+        .thenReturn(product);
+
+    Transaction result = transactionService.create(new TransactionService.SaleRequest(
+        requestId, "Ari Vega", null, null, null, null, "CONTACT LENSES",
+        List.of(new TransactionService.LineRequest(3, 1, 1200.0, null)),
+        null, null, null, "Cash", "Paid", null, "Processing", null, null, false, null, false),
+        new User(2, "cashier", "hash", "Cashier", Role.CASHIER));
+
+    assertEquals("Ari Vega", result.getCustomerName());
+    assertEquals("CONTACT LENSES", result.getItemType());
+    assertEquals(1200.0, result.getAmount());
+    verify(itemRepository).saveAndFlush(argThat(line -> "Test product".equals(line.getItemName())));
+    verify(inventoryService).deductForSale(3, 1, "POS sale TXN-" + requestId, 61, 2);
+  }
+
+  @Test
+  void rejectsContactLensTransactionsUsingNonContactInventory() {
+    String requestId = "contact-lens-category-check";
+    when(transactionRepository.findByTxnId("TXN-" + requestId)).thenReturn(Optional.empty());
+    when(productRepository.findById(3)).thenReturn(Optional.of(product(8)));
+
+    ResponseStatusException exception = assertThrows(ResponseStatusException.class,
+        () -> transactionService.create(new TransactionService.SaleRequest(
+            requestId, "Ari Vega", null, null, null, null, "CONTACT LENSES",
+            List.of(new TransactionService.LineRequest(3, 1, 1200.0, null)),
+            null, null, null, "Cash", "Paid", null, "Processing", null, null, false, null, false),
+            new User(2, "cashier", "hash", "Cashier", Role.CASHIER)));
+
+    assertEquals(400, exception.getStatusCode().value());
+    assertTrue(exception.getReason().contains("Contact Lenses"));
+    verify(transactionRepository, never()).saveAndFlush(any(Transaction.class));
   }
 
   @Test
@@ -372,7 +454,7 @@ class TransactionServiceTest {
     assertEquals(0.0, result.transaction().getRemainingBalance());
     assertEquals(2, line.getQuantityReturned());
     assertEquals(60.0, line.getRefundedAmount());
-    verify(inventoryService).restoreVoidedSale(3, 2, "Sale cancelled TXN-cancel", 12, 2);
+    verify(inventoryService).restoreCancelledSale(3, 2, "Sale cancelled TXN-cancel", 12, 2);
   }
 
   @Test
@@ -404,7 +486,7 @@ class TransactionServiceTest {
     assertEquals("PENDING", cancelled.getRefundStatus());
     assertEquals(0.0, cancelled.getRemainingBalance());
     assertEquals(2, line.getQuantityReturned());
-    verify(inventoryService).restoreVoidedSale(3, 2, "Customer cancelled sale TXN-pending-cancel", 13, 2);
+    verify(inventoryService).restoreCancelledSale(3, 2, "Customer cancelled sale TXN-pending-cancel", 13, 2);
     verify(pendingTransactionRepository).save(pending);
   }
 
@@ -450,8 +532,10 @@ class TransactionServiceTest {
     customer.setTotalSpend(100.0);
     InventoryProduct firstProduct = product(10);
     firstProduct.setId(3);
+    firstProduct.setCategory("Sunglasses");
     InventoryProduct secondProduct = product(10);
     secondProduct.setId(4);
+    secondProduct.setCategory("Sunglasses");
     when(purchaseRequestRepository.findById("append-request-01")).thenReturn(Optional.empty());
     when(transactionRepository.findByTxnIdForUpdate("TXN-open")).thenReturn(Optional.of(transaction));
     when(itemRepository.findByTxnIdOrderById("TXN-open")).thenReturn(List.of(previousLine));
@@ -622,8 +706,10 @@ class TransactionServiceTest {
     customer.setTotalSpend(25.0);
     when(customerRepository.findByIdForUpdate(20)).thenReturn(Optional.of(customer));
     InventoryProduct availableProduct = product(4);
+    availableProduct.setCategory("Sunglasses");
     InventoryProduct unavailableProduct = product(4);
     unavailableProduct.setId(4);
+    unavailableProduct.setCategory("Sunglasses");
     when(productRepository.findById(3)).thenReturn(Optional.of(availableProduct));
     when(productRepository.findById(4)).thenReturn(Optional.of(unavailableProduct));
     when(itemRepository.saveAndFlush(any(TransactionItem.class))).thenAnswer(invocation -> {

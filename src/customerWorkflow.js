@@ -87,7 +87,13 @@ export function validatePurchase(lines, amountPaid) {
 }
 
 export function validatePrescription(prescription) {
-  for (const [field, label] of [['prescriptionOd', 'OD (right)'], ['prescriptionOs', 'OS (left)']]) {
+  for (const [field, label] of [
+    ['prescriptionOd', 'OD (right)'],
+    ['prescriptionOs', 'OS (left)'],
+    ['readingPower', 'Reading power'],
+    ['prescriptionOdAstigmatism', 'OD astigmatism'],
+    ['prescriptionOsAstigmatism', 'OS astigmatism']
+  ]) {
     const value = String(prescription[field] || '');
     if (value.length > 100 || /[\u0000-\u001f\u007f-\u009f]/.test(value)) {
       return `${label} must be 100 characters or fewer and contain no control characters.`;

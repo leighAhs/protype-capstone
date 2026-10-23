@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { fetchInventory, createInventoryItem, updateInventoryProduct, fetchPurchaseOrders, createPurchaseOrder, cancelPurchaseOrder, sendSupplierEmail, receivePurchaseOrderLine, returnPurchaseOrderLine, fetchDamagedItems, damageInventory, returnDamagedToSupplier, removeDamagedItem, fetchInventoryMovements, createTransaction, createCustomer, fetchTransactionItems, returnTransactionLine, updateTransactionItemStatus, updateTransactionPaymentStatus, markTransactionRefunded, resendTransactionReceiptSms, saveTransactionCustomerNote, sendTransactionCustomerUpdateSms, loginUser, logoutUser, fetchCurrentUser, fetchUsers, createUser, updateUser, deleteUser, fetchUserActivity, fetchProjectData, fetchTransactions, fetchEligibleCustomerTransactions, addPurchaseToTransaction, updateCustomer, updateCustomerPrescription, fetchCustomerPrescriptionHistory, fetchCustomerPurchaseHistory, recordHistoricalCustomerPurchase } from './api';
+import { fetchInventory, createInventoryStaffRequest, fetchInventoryStaffRequests, resolveInventoryStaffRequest, createInventoryItem, updateInventoryProduct, fetchPurchaseOrders, createPurchaseOrder, cancelPurchaseOrder, sendSupplierEmail, receivePurchaseOrderLine, returnPurchaseOrderLine, cancelPurchaseOrderLineReturn, fetchDamagedItems, damageInventory, returnDamagedToSupplier, cancelDamagedItemReturn, fetchInventoryMovements, createTransaction, createCustomer, deleteAllCustomers, deleteAllInventory, fetchTransactionItems, returnTransactionLine, updateTransactionItemStatus, updateTransactionPaymentStatus, markTransactionRefunded, saveTransactionCustomerNote, sendTransactionCustomerUpdateSms, loginUser, logoutUser, fetchCurrentUser, fetchUsers, createUser, updateUser, deleteUser, fetchUserActivity, fetchAuditLogs, fetchProjectData, fetchTransactions, fetchEligibleCustomerTransactions, addPurchaseToTransaction, updateCustomer, updateCustomerPrescription, fetchCustomerPrescriptionHistory, fetchCustomerPurchaseHistory, recordHistoricalCustomerPurchase } from './api';
 import { calculatePurchaseSubtotal, calculatePurchaseTotals, resolvePosCustomer, validateCustomerProfile, validateHistoricalPurchase, validatePrescription, validatePurchase, validatePurchaseSelection } from './customerWorkflow';
 import ClientSalesForecast from './ClientSalesForecast';
 import { buildClientSalesForecast } from './clientSalesForecastModel';
-import { hasRecognizedInventoryCategory, matchesInventoryCategory } from './inventoryCategories';
+import { hasRecognizedInventoryCategory, matchesInventoryCategory, matchesTransactionProductType } from './inventoryCategories';
 import { summarizeInventoryBalances } from './inventoryBalances';
 import { findLowStockProducts, getStockAlertStatus } from './lowStockAlerts';
 import { calculateInitialPayment, calculatePosTotal, calculatePosUnitPrice } from './transactionPricing';
@@ -15,6 +15,7 @@ const pageLabels = {
   customers: ['Customer Directory', 'CRM'],
   inventory: ['Inventory', 'Stock Management'],
   users: ['User Management', 'Admin Control'],
+  audit: ['Audit Logs', 'System Activity'],
   forecast: ['Sales Forecast', 'Predictive Analytics'],
   architecture: ['System Design', 'Chapter 3 — Design']
 };
@@ -40,7 +41,8 @@ const navItems = [
     section: 'System',
     items: [
       { id: 'architecture', label: 'System Design', hideForStaff: true },
-      { id: 'users', label: 'User Management', requiredRole: 'ADMIN' }
+      { id: 'users', label: 'User Management', requiredRole: 'ADMIN' },
+      { id: 'audit', label: 'Audit Logs', requiredSuperAdmin: true }
     ]
   }
 ];
@@ -48,7 +50,10 @@ const navItems = [
 const formatUserRole = (role) => {
   if (!role) return '';
   const normalized = role.toString().toUpperCase();
-  return normalized === 'ADMIN' ? 'Admin' : normalized === 'STAFF' ? 'Staff' : role;
+  return normalized === 'SUPER_ADMIN' ? 'Super Admin'
+    : normalized === 'ADMIN' ? 'Admin'
+      : normalized === 'CASHIER' ? 'Cashier'
+        : normalized === 'STAFF' ? 'Staff' : role;
 };
 
 const displayPaymentStatus = (status) => status === 'Half Paid' ? 'Deposit' : status || 'Pending';
@@ -92,14 +97,22 @@ const archModules = [
   { title: 'Paperless Transactions', desc: 'Digital POS, electronic receipts, prescription records, customer data capture', badge: 'Module 1', badgeClass: 'badge-info', style: { borderColor: 'var(--blue)', borderWidth: '2px' } },
   { title: 'Inventory Optimization', desc: 'Sellable stock, purchase-order receiving, and damaged-item tracking', badge: 'Module 2', badgeClass: 'badge-warning', style: { borderColor: 'var(--orange)', borderWidth: '2px' } },
   { title: 'Sales Forecasting', desc: 'Seasonal revenue outlook based on the client-provided sales estimates and product-category mix', badge: 'Module 3', badgeClass: 'badge-success', style: { borderColor: 'var(--accent-mid)', borderWidth: '2px' } },
-  { title: 'User Access Control', desc: 'Server-verified sessions with Admin and Staff roles' },
+  { title: 'User Access Control', desc: 'Server-verified sessions with Super Admin, Admin, Cashier, and Staff roles' },
   { title: 'Centralized Database', desc: 'MySQL/MariaDB storage for records, transactions, inventory and analytics data' }
 ];
 
 const roles = [
-  { role: 'Admin', level: 'Full System', badgeClass: 'badge-danger' },
-  { role: 'Staff', level: 'POS, records, customers, and stock workflows; product catalog edits are admin-only', badgeClass: 'badge-success' }
+  { role: 'Super Admin', level: 'Full system access; only role allowed to create accounts', badgeClass: 'badge-danger' },
+  { role: 'Admin', level: 'Full system access except account creation and super-admin account changes', badgeClass: 'badge-warning' },
+  { role: 'Cashier', level: 'Create transactions and view transaction records only', badgeClass: 'badge-info' },
+  { role: 'Staff', level: 'Inventory view and staff restock / damage requests only', badgeClass: 'badge-success' }
 ];
+
+const emptyCustomerForm = {
+  name: '', contactNumber: '', age: '', address: '', email: '',
+  prescriptionOd: '', prescriptionOs: '', prescriptionOdAstigmatism: '',
+  prescriptionOsAstigmatism: '', readingPower: '', pd: ''
+};
 
 function App() {
   const [currentPage, setCurrentPage] = useState('dashboard');
@@ -109,10 +122,15 @@ function App() {
   const [customerList, setCustomerList] = useState([]);
   const [customerSearch, setCustomerSearch] = useState('');
   const [showCustomerForm, setShowCustomerForm] = useState(false);
-  const [customerFormData, setCustomerFormData] = useState({ name: '', contactNumber: '', age: '', address: '', email: '' });
+  const [customerFormData, setCustomerFormData] = useState(emptyCustomerForm);
   const [customerFormError, setCustomerFormError] = useState('');
   const [customerFormMessage, setCustomerFormMessage] = useState('');
   const [customerFormSaving, setCustomerFormSaving] = useState(false);
+  const [customerResetOpen, setCustomerResetOpen] = useState(false);
+  const [customerResetPassword, setCustomerResetPassword] = useState('');
+  const [customerResetError, setCustomerResetError] = useState('');
+  const [customerResetMessage, setCustomerResetMessage] = useState('');
+  const [customerResetSaving, setCustomerResetSaving] = useState(false);
   const [showRegistrationPurchaseForm, setShowRegistrationPurchaseForm] = useState(false);
   const [registrationPurchaseForm, setRegistrationPurchaseForm] = useState(null);
   const [customerCreatedForHistoricalPurchase, setCustomerCreatedForHistoricalPurchase] = useState(null);
@@ -135,6 +153,8 @@ function App() {
   const [selectedLensType, setSelectedLensType] = useState('');
   const [selectedPaymentStatus, setSelectedPaymentStatus] = useState('Paid');
   const [transactionPage, setTransactionPage] = useState(0);
+  const [showAllPendingTransactions, setShowAllPendingTransactions] = useState(false);
+  const [showAllReadyTransactions, setShowAllReadyTransactions] = useState(false);
   const [showInventoryForm, setShowInventoryForm] = useState(false);
   const [newInventoryItem, setNewInventoryItem] = useState({
     name: '',
@@ -147,6 +167,8 @@ function App() {
   const [inventoryCategoryFilter, setInventoryCategoryFilter] = useState('all');
   const [purchaseOrders, setPurchaseOrders] = useState([]);
   const [damagedItems, setDamagedItems] = useState([]);
+  const [showAllPendingOrders, setShowAllPendingOrders] = useState(false);
+  const [showAllPendingReturns, setShowAllPendingReturns] = useState(false);
   const [supplierEmailDraft, setSupplierEmailDraft] = useState(null);
   const [supplierEmailSending, setSupplierEmailSending] = useState(false);
   const [supplierEmailError, setSupplierEmailError] = useState('');
@@ -156,9 +178,16 @@ function App() {
   const [workflowPending, setWorkflowPending] = useState('');
   const [stockHistory, setStockHistory] = useState([]);
   const [stockHistoryProduct, setStockHistoryProduct] = useState(null);
+  const [stockHistoryLoading, setStockHistoryLoading] = useState(false);
+  const [stockHistoryError, setStockHistoryError] = useState('');
   const [isSavingTransaction, setIsSavingTransaction] = useState(false);
   const [inventoryMessage, setInventoryMessage] = useState('');
   const [inventoryError, setInventoryError] = useState('');
+  const [inventoryResetOpen, setInventoryResetOpen] = useState(false);
+  const [inventoryResetPassword, setInventoryResetPassword] = useState('');
+  const [inventoryResetError, setInventoryResetError] = useState('');
+  const [inventoryResetMessage, setInventoryResetMessage] = useState('');
+  const [inventoryResetSaving, setInventoryResetSaving] = useState(false);
   const [transactionMessage, setTransactionMessage] = useState('');
   const [transactionError, setTransactionError] = useState('');
   const [customerNoteDrafts, setCustomerNoteDrafts] = useState({});
@@ -181,6 +210,18 @@ function App() {
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState('');
   const [users, setUsers] = useState([]);
+  const [staffInventoryRequests, setStaffInventoryRequests] = useState([]);
+  const [staffRequestForm, setStaffRequestForm] = useState({
+    requestType: 'LOW_STOCK', productId: '', quantity: '', note: 'This product is running low and may need restocking.'
+  });
+  const [staffRequestError, setStaffRequestError] = useState('');
+  const [staffRequestMessage, setStaffRequestMessage] = useState('');
+  const [staffRequestSaving, setStaffRequestSaving] = useState(false);
+  const [pendingStaffRequest, setPendingStaffRequest] = useState(null);
+  const [requestToResolve, setRequestToResolve] = useState(null);
+  const [resolvingStaffRequest, setResolvingStaffRequest] = useState(false);
+  const [notificationPanelOpen, setNotificationPanelOpen] = useState(false);
+  const [inventoryFocusProductId, setInventoryFocusProductId] = useState(null);
   const [showUserForm, setShowUserForm] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState(null);
@@ -199,17 +240,16 @@ function App() {
   const [purchaseError, setPurchaseError] = useState('');
   const [purchaseSuccess, setPurchaseSuccess] = useState('');
   const [prescriptionEditOpen, setPrescriptionEditOpen] = useState(false);
-  const [prescriptionDraft, setPrescriptionDraft] = useState({ prescriptionOd: '', prescriptionOs: '', pd: '', rxBy: '' });
+  const [prescriptionDraft, setPrescriptionDraft] = useState({
+    prescriptionOd: '', prescriptionOs: '', readingPower: '', prescriptionOdAstigmatism: '',
+    prescriptionOsAstigmatism: '', pd: '', rxBy: ''
+  });
   const [prescriptionSaving, setPrescriptionSaving] = useState(false);
   const [prescriptionError, setPrescriptionError] = useState('');
   const [prescriptionMessage, setPrescriptionMessage] = useState('');
   const [prescriptionDiscardConfirm, setPrescriptionDiscardConfirm] = useState(false);
   const [selectedTransaction, setSelectedTransaction] = useState(null);
   const [showTransactionModal, setShowTransactionModal] = useState(false);
-  const [receiptSmsResend, setReceiptSmsResend] = useState(null);
-  const [receiptSmsResendConfirmed, setReceiptSmsResendConfirmed] = useState(false);
-  const [receiptSmsResendBusy, setReceiptSmsResendBusy] = useState(false);
-  const [receiptSmsResendError, setReceiptSmsResendError] = useState('');
   const [transactionDetailLines, setTransactionDetailLines] = useState([]);
   const [returningTransactionLine, setReturningTransactionLine] = useState(null);
   const [returnQuantity, setReturnQuantity] = useState('');
@@ -235,20 +275,60 @@ function App() {
   const transactionFormRef = useRef(null);
   const customerHistoryRequest = useRef(0);
   const [editingOwnProfile, setEditingOwnProfile] = useState(false);
-  const [profileFormData, setProfileFormData] = useState({ username: '', password: '', displayName: '' });
+  const [profileFormData, setProfileFormData] = useState({ username: '', password: '', confirmPassword: '', displayName: '' });
+  const [profileLogoutSaving, setProfileLogoutSaving] = useState(false);
+  const [profileLogoutError, setProfileLogoutError] = useState('');
+  const [showLogoutConfirmation, setShowLogoutConfirmation] = useState(false);
   const [showAddAccountForm, setShowAddAccountForm] = useState(false);
-  const [newAccountForm, setNewAccountForm] = useState({ username: '', password: '', displayName: '', role: 'STAFF' });
+  const [newAccountForm, setNewAccountForm] = useState({ username: '', password: '', confirmPassword: '', displayName: '', role: 'STAFF' });
+  const [profileAccountError, setProfileAccountError] = useState('');
+  const [profileAccountMessage, setProfileAccountMessage] = useState('');
   const [deleteConfirmation, setDeleteConfirmation] = useState(null);
   const [deleteConfirmationText, setDeleteConfirmationText] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [pendingAccountCreation, setPendingAccountCreation] = useState(null);
+  const [accountCreationConfirmError, setAccountCreationConfirmError] = useState('');
+  const [accountCreationSaving, setAccountCreationSaving] = useState(false);
   const [editingAccountId, setEditingAccountId] = useState(null);
   const [editingAccountForm, setEditingAccountForm] = useState({ role: '' });
   const [activityHistory, setActivityHistory] = useState([]);
   const [activityTargetId, setActivityTargetId] = useState(null);
   const [activityLoading, setActivityLoading] = useState(false);
   const [activityError, setActivityError] = useState('');
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [auditLogsLoading, setAuditLogsLoading] = useState(false);
+  const [auditLogsError, setAuditLogsError] = useState('');
+  const [auditDateFilter, setAuditDateFilter] = useState('all');
+  const [auditRoleFilter, setAuditRoleFilter] = useState('all');
+  const [auditSortOrder, setAuditSortOrder] = useState('newest');
+  const [auditPage, setAuditPage] = useState(1);
+  const [auditPageSize, setAuditPageSize] = useState(25);
+  const auditLogsRequest = useRef(0);
 
   const clearAuthenticatedRecords = () => {
     customerHistoryRequest.current += 1;
+    auditLogsRequest.current += 1;
+    setInventoryProducts([]);
+    setPurchaseOrders([]);
+    setDamagedItems([]);
+    setUsers([]);
+    setAuditLogs([]);
+    setAuditLogsLoading(false);
+    setAuditLogsError('');
+    setAuditDateFilter('all');
+    setAuditRoleFilter('all');
+    setAuditSortOrder('newest');
+    setAuditPage(1);
+    setAuditPageSize(25);
+    setStaffInventoryRequests([]);
+    setStaffRequestForm({
+      requestType: 'LOW_STOCK', productId: '', quantity: '', note: 'This product is running low and may need restocking.'
+    });
+    setStaffRequestError('');
+    setStaffRequestMessage('');
+    setShowProfileModal(false);
+    setShowAddAccountForm(false);
+    setPendingStaffRequest(null);
     setCustomerList([]);
     setTransactions([]);
     setCustomerSearch('');
@@ -256,12 +336,22 @@ function App() {
     setSelectedCustomer(null);
     setShowCustomerModal(false);
     setShowCustomerForm(false);
-    setCustomerFormData({ name: '', contactNumber: '', age: '', address: '', email: '' });
+    setCustomerFormData(emptyCustomerForm);
     setCustomerFormError('');
     setCustomerFormMessage('');
     setShowRegistrationPurchaseForm(false);
     setRegistrationPurchaseForm(null);
     setCustomerCreatedForHistoricalPurchase(null);
+    setCustomerResetOpen(false);
+    setCustomerResetPassword('');
+    setCustomerResetError('');
+    setCustomerResetMessage('');
+    setCustomerResetSaving(false);
+    setInventoryResetOpen(false);
+    setInventoryResetPassword('');
+    setInventoryResetError('');
+    setInventoryResetMessage('');
+    setInventoryResetSaving(false);
     setCustomerProfileEditing(false);
     setCustomerProfileDraft({ name: '', contactNumber: '', age: '', email: '', address: '' });
     setCustomerProfileError('');
@@ -271,7 +361,10 @@ function App() {
     setCustomerPurchaseHistoryError('');
     setCustomerPrescriptionHistoryLoading(false);
     setCustomerPurchaseHistoryLoading(false);
-    setPrescriptionDraft({ prescriptionOd: '', prescriptionOs: '', pd: '', rxBy: '' });
+    setPrescriptionDraft({
+      prescriptionOd: '', prescriptionOs: '', readingPower: '', prescriptionOdAstigmatism: '',
+      prescriptionOsAstigmatism: '', pd: '', rxBy: ''
+    });
     setPrescriptionError('');
     setPrescriptionMessage('');
     setPrescriptionEditOpen(false);
@@ -291,9 +384,6 @@ function App() {
     setPendingTransactionFormData(null);
     setTransactionMessage('');
     setTransactionError('');
-    setReceiptSmsResend(null);
-    setReceiptSmsResendError('');
-    setReceiptSmsResendConfirmed(false);
     setPaymentUpdateTransaction(null);
     setSelectedItemType('');
     setSelectedLensType('');
@@ -312,7 +402,11 @@ function App() {
 
   useEffect(() => {
     fetchCurrentUser()
-      .then((user) => setLoggedInUser(user))
+      .then((user) => {
+        setLoggedInUser(user);
+        if (user?.role === 'STAFF') setCurrentPage('inventory');
+        if (user?.role === 'CASHIER') setCurrentPage('pos');
+      })
       .catch((error) => {
         if (!error.message.includes('401')) setLoginError(error.message);
         setLoggedInUser(null);
@@ -339,10 +433,12 @@ function App() {
   const [editingUser, setEditingUser] = useState(null);
   const [userMessage, setUserMessage] = useState('');
   const [userError, setUserError] = useState('');
+  const [userFormSaving, setUserFormSaving] = useState(false);
+  const [userPasswordConfirm, setUserPasswordConfirm] = useState('');
   const [userForm, setUserForm] = useState({ username: '', password: '', displayName: '', role: 'STAFF' });
 
   const categoryOptions = Array.from(new Set([
-    'Frames', 'Lenses', 'Kids', 'Accessories', 'Sunglasses', 'Other',
+    'Frames', 'Lenses', 'Kids', 'Accessories', 'Sunglasses', 'Contact Lenses',
     ...inventoryProducts.map((item) => item.category).filter(Boolean)
   ])).sort();
 
@@ -408,6 +504,9 @@ function App() {
       amount: formatCurrency(Math.max(0, Number(tx.amount || 0) - Number(tx.returnedAmount ?? tx.returned_amount ?? 0))),
       payment: tx.payment_method || tx.payment || '—',
       rxBy: tx.rxBy || tx.rx_by || 'N/A',
+      createdByUserId: tx.createdByUserId ?? tx.created_by_user_id ?? null,
+      createdByUsername: tx.createdByUsername || tx.created_by_username || '',
+      createdByDisplayName: tx.createdByDisplayName || tx.created_by_display_name || '',
       remainingBalance: transactionRemainingBalance(tx),
       paymentStatus: displayPaymentStatus(tx.status),
       refundStatus: tx.refundStatus || tx.refund_status || '',
@@ -473,6 +572,12 @@ function App() {
     }))
     .filter((record) => matchesTransactionType(record.itemType))
     .filter((record) => record.itemStatus.trim().toLowerCase() === 'ready');
+  const visiblePendingItemRows = showAllPendingTransactions
+    ? pendingItemRows
+    : [];
+  const visibleReadyItemRows = showAllReadyTransactions
+    ? readyItemRows
+    : [];
 
   const cancelledRefundRows = transactions
     .map((tx) => ({
@@ -567,40 +672,6 @@ function App() {
       .catch((error) => setTransactionError(error.message));
   };
 
-  const openReceiptSmsResend = (record) => {
-    const customer = customerList.find((entry) =>
-      String(entry.id) === String(record.customerId));
-    setReceiptSmsResend({
-      txnId: record.id,
-      recipientNumber: customer?.contactNumber || customer?.contact_number || ''
-    });
-    setReceiptSmsResendConfirmed(false);
-    setReceiptSmsResendError('');
-  };
-
-  const submitReceiptSmsResend = async (event) => {
-    event.preventDefault();
-    if (!receiptSmsResend || !receiptSmsResendConfirmed || receiptSmsResendBusy) return;
-    setReceiptSmsResendBusy(true);
-    setReceiptSmsResendError('');
-    try {
-      const result = await resendTransactionReceiptSms(
-        receiptSmsResend.txnId, receiptSmsResend.recipientNumber.trim());
-      const notification = result.smsNotification;
-      if (notification?.status === 'QUEUED') {
-        setTransactionMessage('Receipt SMS resend queued by IPROG; delivery is not confirmed yet.');
-      } else {
-        setTransactionMessage(`Receipt SMS resend was not queued: ${notification?.message || 'IPROG did not accept the request.'}`);
-      }
-      setReceiptSmsResend(null);
-      setShowTransactionModal(true);
-    } catch (error) {
-      setReceiptSmsResendError(error.message);
-    } finally {
-      setReceiptSmsResendBusy(false);
-    }
-  };
-
   const openReturnForLine = (line) => {
     setReturningTransactionLine(line);
     setReturnQuantity('');
@@ -647,42 +718,6 @@ function App() {
     } catch (error) {
       setReturnError(error.message);
     }
-  };
-
-  const exportCsv = (filename, rows) => {
-    if (!rows.length) {
-      setReportError('There is no data to export for this selection.');
-      return;
-    }
-    const headers = Object.keys(rows[0]);
-    const quote = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`;
-    const csv = [headers.map(quote).join(','), ...rows.map((row) => headers.map((header) => quote(row[header])).join(','))].join('\r\n');
-    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    link.click();
-    URL.revokeObjectURL(url);
-    setReportError('');
-  };
-
-  const exportTransactionsCsv = () => {
-    const rows = recordRows.map((row) => ({
-      transactionId: row.id,
-      customer: row.customer,
-      items: row.items,
-      date: row.date,
-      itemType: row.itemType,
-      netAmount: row.amount,
-      paymentMethod: row.payment,
-      itemStatus: row.itemStatus,
-      paymentStatus: row.paymentStatus
-    }));
-    if (!rows.length) {
-      setTransactionError('There are no transactions matching the current filters to export.');
-      return;
-    }
-    exportCsv('transactions.csv', rows);
   };
 
   const generateReport = (event) => {
@@ -803,7 +838,7 @@ function App() {
           `${customerCreatedForHistoricalPurchase.name} and previous purchase ${saved.txnId || saved.tx_id || ''} are saved.`
         );
         setCustomerCreatedForHistoricalPurchase(null);
-        setCustomerFormData({ name: '', contactNumber: '', age: '', address: '', email: '' });
+        setCustomerFormData(emptyCustomerForm);
         setRegistrationPurchaseForm(null);
         setShowRegistrationPurchaseForm(false);
         setShowCustomerForm(false);
@@ -872,7 +907,7 @@ function App() {
         return;
       }
       setCustomerFormMessage(`${created.name} is registered.`);
-      setCustomerFormData({ name: '', contactNumber: '', age: '', address: '', email: '' });
+      setCustomerFormData(emptyCustomerForm);
       setRegistrationPurchaseForm(null);
       setShowRegistrationPurchaseForm(false);
       setShowCustomerForm(false);
@@ -880,6 +915,70 @@ function App() {
       setCustomerFormError(error.message);
     } finally {
       setCustomerFormSaving(false);
+    }
+  };
+
+  const submitCustomerReset = async (event) => {
+    event.preventDefault();
+    if (!isSuperAdmin || customerResetSaving || customerFormSaving) return;
+    setCustomerResetError('');
+    setCustomerResetSaving(true);
+    try {
+      const result = await deleteAllCustomers(customerResetPassword);
+      setCustomerList([]);
+      setCustomerSearch('');
+      setSelectedCustomer(null);
+      setShowCustomerModal(false);
+      setCustomerPrescriptionHistory([]);
+      setCustomerPurchaseHistoryRecords([]);
+      setShowCustomerForm(false);
+      setCustomerFormData(emptyCustomerForm);
+      setShowRegistrationPurchaseForm(false);
+      setRegistrationPurchaseForm(null);
+      setCustomerCreatedForHistoricalPurchase(null);
+      setCustomerProfileEditing(false);
+      setTransactions((current) => current.map((transaction) => ({
+        ...transaction, customerId: null, customer_id: null
+      })));
+      setCustomerResetMessage(`${result.deletedCount} customer record(s) deleted. Transaction history was retained.`);
+      setCustomerResetPassword('');
+      setCustomerResetOpen(false);
+    } catch (error) {
+      setCustomerResetError(error.message);
+    } finally {
+      setCustomerResetSaving(false);
+    }
+  };
+
+  const submitInventoryReset = async (event) => {
+    event.preventDefault();
+    if (!isSuperAdmin || inventoryResetSaving || workflowPending) return;
+    setInventoryResetError('');
+    setInventoryResetSaving(true);
+    try {
+      const result = await deleteAllInventory(inventoryResetPassword);
+      setInventoryProducts([]);
+      setPurchaseOrders([]);
+      setDamagedItems([]);
+      setStaffInventoryRequests([]);
+      setShowInventoryForm(false);
+      setInventorySearch('');
+      setInventoryCategoryFilter('all');
+      setReceiptQuantities({});
+      setPurchaseOrderReturnQuantities({});
+      setSupplierReturnQuantities({});
+      setEditingInventoryItem(null);
+      setStockHistory([]);
+      setStockHistoryProduct(null);
+      setStockHistoryError('');
+      setSupplierEmailDraft(null);
+      setInventoryResetMessage(`${result.deletedCount} inventory product(s) and related stock records deleted. Transaction history was retained.`);
+      setInventoryResetPassword('');
+      setInventoryResetOpen(false);
+    } catch (error) {
+      setInventoryResetError(error.message);
+    } finally {
+      setInventoryResetSaving(false);
     }
   };
 
@@ -932,6 +1031,9 @@ function App() {
       lines: [{ productId: '', quantity: '1', unitPrice: '' }],
       prescriptionOd: selectedCustomer.prescriptionOd || selectedCustomer.prescription_od || '',
       prescriptionOs: selectedCustomer.prescriptionOs || selectedCustomer.prescription_os || '',
+      readingPower: selectedCustomer.readingPower || selectedCustomer.reading_power || '',
+      prescriptionOdAstigmatism: selectedCustomer.prescriptionOdAstigmatism || selectedCustomer.prescription_od_astigmatism || '',
+      prescriptionOsAstigmatism: selectedCustomer.prescriptionOsAstigmatism || selectedCustomer.prescription_os_astigmatism || '',
       pd: selectedCustomer.pd || '',
       rxBy: selectedCustomer.rxBy || selectedCustomer.rx_by || '',
       payment: 'Cash',
@@ -959,6 +1061,9 @@ function App() {
     setPrescriptionDraft({
       prescriptionOd: selectedCustomer.prescriptionOd || selectedCustomer.prescription_od || '',
       prescriptionOs: selectedCustomer.prescriptionOs || selectedCustomer.prescription_os || '',
+      readingPower: selectedCustomer.readingPower || selectedCustomer.reading_power || '',
+      prescriptionOdAstigmatism: selectedCustomer.prescriptionOdAstigmatism || selectedCustomer.prescription_od_astigmatism || '',
+      prescriptionOsAstigmatism: selectedCustomer.prescriptionOsAstigmatism || selectedCustomer.prescription_os_astigmatism || '',
       pd: selectedCustomer.pd || '',
       rxBy: selectedCustomer.rxBy || selectedCustomer.rx_by || ''
     });
@@ -972,10 +1077,16 @@ function App() {
   const requestClosePrescriptionEditor = () => {
     const currentOd = selectedCustomer?.prescriptionOd || selectedCustomer?.prescription_od || '';
     const currentOs = selectedCustomer?.prescriptionOs || selectedCustomer?.prescription_os || '';
+    const currentReadingPower = selectedCustomer?.readingPower || selectedCustomer?.reading_power || '';
+    const currentOdAstigmatism = selectedCustomer?.prescriptionOdAstigmatism || selectedCustomer?.prescription_od_astigmatism || '';
+    const currentOsAstigmatism = selectedCustomer?.prescriptionOsAstigmatism || selectedCustomer?.prescription_os_astigmatism || '';
     const currentPd = selectedCustomer?.pd || '';
     const currentRxBy = selectedCustomer?.rxBy || selectedCustomer?.rx_by || '';
     const hasUnsavedChanges = prescriptionDraft.prescriptionOd.trim() !== currentOd
       || prescriptionDraft.prescriptionOs.trim() !== currentOs
+      || prescriptionDraft.readingPower.trim() !== currentReadingPower
+      || prescriptionDraft.prescriptionOdAstigmatism.trim() !== currentOdAstigmatism
+      || prescriptionDraft.prescriptionOsAstigmatism.trim() !== currentOsAstigmatism
       || prescriptionDraft.pd.trim() !== currentPd
       || prescriptionDraft.rxBy.trim() !== currentRxBy;
     if (hasUnsavedChanges) {
@@ -1053,6 +1164,9 @@ function App() {
           lines,
           prescriptionOd: purchaseForm.prescriptionOd.trim() || null,
           prescriptionOs: purchaseForm.prescriptionOs.trim() || null,
+          readingPower: purchaseForm.readingPower.trim() || null,
+          prescriptionOdAstigmatism: purchaseForm.prescriptionOdAstigmatism.trim() || null,
+          prescriptionOsAstigmatism: purchaseForm.prescriptionOsAstigmatism.trim() || null,
           pd: purchaseForm.pd.trim() || null,
           rxBy: purchaseForm.rxBy.trim() || null,
           payment: purchaseForm.payment,
@@ -1068,6 +1182,9 @@ function App() {
           lines,
           prescriptionOd: purchaseForm.prescriptionOd.trim() || null,
           prescriptionOs: purchaseForm.prescriptionOs.trim() || null,
+          readingPower: purchaseForm.readingPower.trim() || null,
+          prescriptionOdAstigmatism: purchaseForm.prescriptionOdAstigmatism.trim() || null,
+          prescriptionOsAstigmatism: purchaseForm.prescriptionOsAstigmatism.trim() || null,
           pd: purchaseForm.pd.trim() || null,
           rxBy: purchaseForm.rxBy.trim() || null,
           payment: purchaseForm.payment,
@@ -1192,13 +1309,22 @@ function App() {
     }
     const currentOd = selectedCustomer.prescriptionOd || selectedCustomer.prescription_od || '';
     const currentOs = selectedCustomer.prescriptionOs || selectedCustomer.prescription_os || '';
+    const currentReadingPower = selectedCustomer.readingPower || selectedCustomer.reading_power || '';
+    const currentOdAstigmatism = selectedCustomer.prescriptionOdAstigmatism || selectedCustomer.prescription_od_astigmatism || '';
+    const currentOsAstigmatism = selectedCustomer.prescriptionOsAstigmatism || selectedCustomer.prescription_os_astigmatism || '';
     const currentPd = selectedCustomer.pd || '';
     const currentRxBy = selectedCustomer.rxBy || selectedCustomer.rx_by || '';
     const updatedOd = prescriptionDraft.prescriptionOd.trim();
     const updatedOs = prescriptionDraft.prescriptionOs.trim();
+    const updatedReadingPower = prescriptionDraft.readingPower.trim();
+    const updatedOdAstigmatism = prescriptionDraft.prescriptionOdAstigmatism.trim();
+    const updatedOsAstigmatism = prescriptionDraft.prescriptionOsAstigmatism.trim();
     const updatedPd = prescriptionDraft.pd.trim();
     const updatedRxBy = prescriptionDraft.rxBy.trim();
     if (currentOd === updatedOd && currentOs === updatedOs
+        && currentReadingPower === updatedReadingPower
+        && currentOdAstigmatism === updatedOdAstigmatism
+        && currentOsAstigmatism === updatedOsAstigmatism
         && currentPd === updatedPd && currentRxBy === updatedRxBy) {
       setPrescriptionError('No prescription values have changed.');
       return;
@@ -1208,6 +1334,9 @@ function App() {
       const updatedPrescription = await updateCustomerPrescription(selectedCustomer.id, {
         prescriptionOd: updatedOd,
         prescriptionOs: updatedOs,
+        readingPower: updatedReadingPower,
+        prescriptionOdAstigmatism: updatedOdAstigmatism,
+        prescriptionOsAstigmatism: updatedOsAstigmatism,
         pd: updatedPd,
         rxBy: updatedRxBy
       });
@@ -1215,10 +1344,16 @@ function App() {
         ...selectedCustomer,
         prescriptionOd: updatedPrescription.prescriptionOd,
         prescriptionOs: updatedPrescription.prescriptionOs,
+        readingPower: updatedPrescription.readingPower,
+        prescriptionOdAstigmatism: updatedPrescription.prescriptionOdAstigmatism,
+        prescriptionOsAstigmatism: updatedPrescription.prescriptionOsAstigmatism,
         pd: updatedPrescription.pd,
         rxBy: updatedPrescription.rxBy,
         prescription_od: updatedPrescription.prescriptionOd,
-        prescription_os: updatedPrescription.prescriptionOs
+        prescription_os: updatedPrescription.prescriptionOs,
+        reading_power: updatedPrescription.readingPower,
+        prescription_od_astigmatism: updatedPrescription.prescriptionOdAstigmatism,
+        prescription_os_astigmatism: updatedPrescription.prescriptionOsAstigmatism
       };
       setSelectedCustomer(updatedCustomer);
       setCustomerList((customers) => customers.map((customer) =>
@@ -1336,7 +1471,7 @@ function App() {
       }
       const refreshedTransactions = await fetchTransactions();
       setTransactions(Array.isArray(refreshedTransactions) ? refreshedTransactions : []);
-      if (['Voided', 'Cancelled'].includes(itemStatus)) {
+      if (itemStatus === 'Cancelled') {
         const refreshedInventory = await fetchInventory();
         setInventoryProducts(refreshedInventory.map(normalizeInventoryProduct));
         setShowTransactionModal(false);
@@ -1417,20 +1552,54 @@ function App() {
     { value: String(todayTransactions.length), label: 'Today Transactions' },
     { value: formatCurrency(averageTransaction), label: 'Average Ticket' }
   ];
-  const isAdmin = loggedInUser?.role?.toString().toUpperCase() === 'ADMIN';
+  const isSuperAdmin = loggedInUser?.role?.toString().toUpperCase() === 'SUPER_ADMIN';
+  const isAdmin = isSuperAdmin || loggedInUser?.role?.toString().toUpperCase() === 'ADMIN';
+  const isCashier = loggedInUser?.role?.toString().toUpperCase() === 'CASHIER';
   const isStaff = loggedInUser?.role?.toString().toUpperCase() === 'STAFF';
   const canEditInventory = isAdmin;
-  const canManageStock = isAdmin || isStaff;
+  const canManageStock = isAdmin;
   const currentUserRoleLabel = formatUserRole(loggedInUser?.role);
   const activityOwner = activityTargetId ? users.find((user) => user.id === activityTargetId) : loggedInUser;
+  const auditLogsFiltered = auditLogs.filter((log) => {
+    if (auditRoleFilter !== 'all' && log.role !== auditRoleFilter) return false;
+    if (auditDateFilter === 'all') return true;
+    const eventDate = new Date(log.timestamp);
+    if (Number.isNaN(eventDate.getTime())) return false;
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const startDate = new Date(today);
+    if (auditDateFilter === 'today') {
+      return eventDate >= today;
+    }
+    startDate.setDate(startDate.getDate() - (auditDateFilter === '7days' ? 6 : 29));
+    return eventDate >= startDate;
+  });
+  const auditLogsSorted = [...auditLogsFiltered].sort((left, right) => {
+    const leftTime = new Date(left.timestamp).getTime();
+    const rightTime = new Date(right.timestamp).getTime();
+    if (!Number.isFinite(leftTime) || !Number.isFinite(rightTime)) return 0;
+    return auditSortOrder === 'newest' ? rightTime - leftTime : leftTime - rightTime;
+  });
+  const auditPageCount = Math.max(1, Math.ceil(auditLogsSorted.length / auditPageSize));
+  const visibleAuditPage = Math.min(auditPage, auditPageCount);
+  const auditLogsPage = auditLogsSorted.slice(
+    (visibleAuditPage - 1) * auditPageSize,
+    visibleAuditPage * auditPageSize
+  );
+
+  useEffect(() => {
+    if (isCashier && !['pos', 'records'].includes(currentPage)) {
+      setCurrentPage('pos');
+    }
+  }, [currentPage, isCashier]);
 
   const categoryFilterOptions = [
     { value: 'all', label: 'All Products' },
-    { value: 'prescription', label: 'Prescription Frames & Lenses (Frames and Lenses)' },
+    { value: 'prescription', label: 'Frames' },
     { value: 'kids', label: 'Kids' },
     { value: 'accessories', label: 'Accessories' },
     { value: 'sunglasses', label: 'Sunglasses' },
-    { value: 'other', label: 'Other' }
+    { value: 'other', label: 'Other (Contact Lenses)' }
   ].map((option) => ({
     ...option,
     count: option.value === 'all'
@@ -1461,19 +1630,42 @@ function App() {
       status: getStockAlertStatus(sellable)
     };
   });
+  const activeStaffRequests = staffInventoryRequests.filter((request) => request.status === 'NEW');
+  const notificationCount = inventoryAlerts.length + (isAdmin ? activeStaffRequests.length : 0);
   const outOfSellableStockCount = inventoryProducts.filter((product) => sellableQuantity(product) === 0).length;
   const totalSellableQuantity = inventoryProducts.reduce((total, product) => total + sellableQuantity(product), 0);
   const totalDamagedQuantity = damagedItems.reduce((total, item) => total + Number(item.remainingQuantity || 0), 0);
   const totalPhysicalQuantity = inventoryProducts.reduce((total, product) => total + onHandQuantity(product), 0);
-  const damagedItemsReadyForReturn = damagedItems.filter((item) => Number(item.remainingQuantity) > 0);
+  const damagedItemsWithRemainingQuantity = damagedItems.filter((item) => Number(item.remainingQuantity) > 0);
+  const damagedItemsReadyForReturn = damagedItemsWithRemainingQuantity.filter((item) =>
+    Number(item.remainingQuantity) > Number(item.returnCancelledQuantity || 0));
+  const transactionProducts = inventoryProducts.filter((product) =>
+    matchesTransactionProductType(product, selectedItemType));
   const openPurchaseOrderCount = activePurchaseOrders.filter((order) =>
     (order.lines || []).some((line) => Number(line.remainingQuantity) > 0)).length;
   const pendingPurchaseOrders = activePurchaseOrders.filter((order) =>
     (order.lines || []).some((line) => Number(line.remainingQuantity) > 0));
-  const purchaseOrderLinesReadyForReturn = activePurchaseOrders.flatMap((order) =>
+  const pendingOrderLines = pendingPurchaseOrders.flatMap((order) =>
     (order.lines || [])
-      .filter((line) => Number(line.receivedQuantity) > Number(line.returnedQuantity || 0))
+      .filter((line) => Number(line.remainingQuantity) > 0)
       .map((line) => ({ order, line })));
+  const visiblePendingOrderLines = showAllPendingOrders
+    ? pendingOrderLines
+    : [];
+  const cancellablePendingPurchaseOrders = pendingPurchaseOrders.filter((order) =>
+    (order.lines || []).some((line) => Number(line.remainingQuantity) > 0));
+  const purchaseOrderLinesReadyForReturn = purchaseOrders.flatMap((order) =>
+    (order.lines || [])
+      .filter((line) => Number(line.receivedQuantity)
+        > Number(line.returnedQuantity || 0) + Number(line.returnCancelledQuantity || 0))
+      .map((line) => ({ order, line })));
+  const pendingReturnCount = damagedItemsReadyForReturn.length + purchaseOrderLinesReadyForReturn.length;
+  const visibleDamagedItems = showAllPendingReturns
+    ? damagedItemsReadyForReturn
+    : [];
+  const visiblePurchaseOrderLinesReadyForReturn = showAllPendingReturns
+    ? purchaseOrderLinesReadyForReturn
+    : [];
   const missingCategoryCount = inventoryProducts.filter((product) => !String(product.category || '').trim()).length;
   const unrecognizedCategoryCount = inventoryProducts.filter((product) => !hasRecognizedInventoryCategory(product)).length;
   const totalSkus = inventoryProducts.length;
@@ -1484,6 +1676,18 @@ function App() {
   });
 
   const refreshInventorySections = async () => {
+    if (isStaff || isCashier) {
+      try {
+        const inventory = await fetchInventory();
+        setInventoryProducts(Array.isArray(inventory) ? inventory.map(normalizeInventoryProduct) : []);
+        setPurchaseOrders([]);
+        setDamagedItems([]);
+        setInventoryError('');
+      } catch (error) {
+        setInventoryError(`Products (GET /api/inventory): ${error.message}`);
+      }
+      return [];
+    }
     const results = await Promise.allSettled([fetchInventory(), fetchPurchaseOrders(), fetchDamagedItems()]);
     const failures = [];
     if (results[0].status === 'fulfilled') {
@@ -1502,10 +1706,49 @@ function App() {
   useEffect(() => {
     if (!loggedInUser) return;
     refreshInventorySections();
-  }, [loggedInUser?.id]);
+  }, [loggedInUser?.id, isStaff, isCashier]);
 
   useEffect(() => {
-    if (!loggedInUser) return;
+    if (!loggedInUser || !isAdmin) {
+      setStaffInventoryRequests([]);
+      return undefined;
+    }
+    let active = true;
+    const refreshRequests = () => fetchInventoryStaffRequests()
+      .then((requests) => {
+        if (active) {
+          setStaffInventoryRequests(Array.isArray(requests)
+            ? requests.filter((request) => request.status === 'NEW')
+            : []);
+          setStaffRequestError('');
+        }
+      })
+      .catch((error) => {
+        if (active) setStaffRequestError(error.message);
+      });
+    refreshRequests();
+    const intervalId = window.setInterval(refreshRequests, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [loggedInUser?.id, isAdmin]);
+
+  useEffect(() => {
+    if (currentPage !== 'inventory' || inventoryFocusProductId == null) return undefined;
+    const scrollTimer = window.setTimeout(() => {
+      document.getElementById(`inventory-product-${inventoryFocusProductId}`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 100);
+    const clearFocusTimer = window.setTimeout(() => setInventoryFocusProductId(null), 5000);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearFocusTimer);
+    };
+  }, [currentPage, inventoryFocusProductId]);
+
+  useEffect(() => {
+    if (!loggedInUser || isStaff || isCashier) return;
     fetchProjectData()
       .then((data) => {
         setCustomerList(Array.isArray(data.customers) ? data.customers : []);
@@ -1515,11 +1758,11 @@ function App() {
       .catch((error) => {
         setProjectError(error.message);
       });
-  }, [loggedInUser?.id]);
+  }, [loggedInUser?.id, isStaff, isCashier]);
 
   // If `/api/data` fails or doesn't include transactions, fetch transactions directly once.
   useEffect(() => {
-    if (!loggedInUser) return;
+    if (!loggedInUser || isStaff) return;
     fetchTransactions()
       .then((data) => {
         setTransactions(Array.isArray(data) ? data : []);
@@ -1528,10 +1771,10 @@ function App() {
       .catch((error) => {
         setProjectError(error.message);
       });
-  }, [loggedInUser?.id]);
+  }, [loggedInUser?.id, isStaff]);
 
   useEffect(() => {
-    if (!loggedInUser || currentPage !== 'records') return undefined;
+    if (!loggedInUser || isStaff || currentPage !== 'records') return undefined;
 
     fetchTransactions()
       .then((data) => {
@@ -1540,10 +1783,10 @@ function App() {
       .catch((error) => {
         setProjectError(error.message);
       });
-  }, [currentPage, loggedInUser?.id]);
+  }, [currentPage, loggedInUser?.id, isStaff]);
 
   useEffect(() => {
-    if (!loggedInUser || currentPage !== 'customers') return undefined;
+    if (!loggedInUser || isStaff || isCashier || currentPage !== 'customers') return undefined;
     let active = true;
     fetchProjectData()
       .then((data) => {
@@ -1555,7 +1798,7 @@ function App() {
         if (active) setProjectError(error.message);
       });
     return () => { active = false; };
-  }, [currentPage, loggedInUser?.id]);
+  }, [currentPage, loggedInUser?.id, isStaff, isCashier]);
 
   useEffect(() => {
     if (!isAdmin) {
@@ -1576,6 +1819,84 @@ function App() {
 
   const handleInventoryInput = (field, value) => {
     setNewInventoryItem((prev) => ({ ...prev, [field]: value }));
+  };
+
+  const handleStaffRequestTypeChange = (requestType) => {
+    const templates = {
+      LOW_STOCK: 'This product is running low and may need restocking.',
+      RESTOCK: 'Please review this product and arrange a restock.',
+      DAMAGED: 'I found damaged item(s). Please review and advise on next steps.'
+    };
+    setStaffRequestForm((form) => ({ ...form, requestType, note: templates[requestType] }));
+  };
+
+  const handleStaffRequestSubmit = (event) => {
+    event.preventDefault();
+    setStaffRequestError('');
+    setStaffRequestMessage('');
+    if (!staffRequestForm.productId) {
+      setStaffRequestError('Choose an inventory product before submitting.');
+      return;
+    }
+    const product = inventoryProducts.find(
+      (item) => Number(item.id) === Number(staffRequestForm.productId)
+    );
+    if (!product) {
+      setStaffRequestError('The selected inventory product could not be found. Refresh the page and try again.');
+      return;
+    }
+    setPendingStaffRequest({
+      requestType: staffRequestForm.requestType,
+      productId: Number(staffRequestForm.productId),
+      productName: product.name,
+      quantity: staffRequestForm.quantity ? Number(staffRequestForm.quantity) : null,
+      note: staffRequestForm.note.trim()
+    });
+  };
+
+  const confirmStaffRequest = async () => {
+    if (!pendingStaffRequest || staffRequestSaving) return;
+    setStaffRequestSaving(true);
+    try {
+      const { requestType, productId, quantity, note } = pendingStaffRequest;
+      await createInventoryStaffRequest({ requestType, productId, quantity, note });
+      setStaffRequestMessage('Your inventory request was sent to all administrators.');
+      setStaffRequestForm((form) => ({ ...form, quantity: '' }));
+      setPendingStaffRequest(null);
+    } catch (error) {
+      setStaffRequestError(error.message);
+    } finally {
+      setStaffRequestSaving(false);
+    }
+  };
+
+  const handleResolveStaffRequest = async () => {
+    if (!requestToResolve || resolvingStaffRequest) return;
+    setStaffRequestError('');
+    setResolvingStaffRequest(true);
+    try {
+      await resolveInventoryStaffRequest(requestToResolve.id);
+      setStaffInventoryRequests((requests) => requests.filter((request) => request.id !== requestToResolve.id));
+      setRequestToResolve(null);
+    } catch (error) {
+      setStaffRequestError(error.message);
+    } finally {
+      setResolvingStaffRequest(false);
+    }
+  };
+
+  const openInventoryProductFromNotification = (productId) => {
+    const product = inventoryProducts.find((item) => Number(item.id) === Number(productId));
+    if (!product) {
+      setStaffRequestError('The requested inventory product could not be found.');
+      return;
+    }
+    setInventorySearch(product.sku || product.name);
+    setInventoryCategoryFilter('all');
+    setInventoryFocusProductId(null);
+    window.setTimeout(() => setInventoryFocusProductId(product.id), 0);
+    setNotificationPanelOpen(false);
+    setCurrentPage('inventory');
   };
 
   const startInventoryEdit = (product) => {
@@ -1642,7 +1963,8 @@ function App() {
   };
 
   const returnPurchaseOrderItem = async (order, line) => {
-    const returnable = Number(line.receivedQuantity) - Number(line.returnedQuantity || 0);
+    const returnable = Number(line.receivedQuantity) - Number(line.returnedQuantity || 0)
+      - Number(line.returnCancelledQuantity || 0);
     const quantity = Number(purchaseOrderReturnQuantities[line.id]);
     if (!Number.isInteger(quantity) || quantity <= 0 || quantity > returnable) {
       setInventoryError(`Enter a whole-number return quantity from 1 to ${returnable}.`);
@@ -1784,8 +2106,12 @@ function App() {
 
   const removePendingPurchaseOrder = async (order) => {
     if (workflowPending) return;
+    const receivedQuantity = (order.lines || []).reduce(
+      (total, line) => total + Number(line.receivedQuantity || 0),
+      0
+    );
     const confirmed = window.confirm(
-      `Remove ${order.reference || `PO #${order.id}`} from pending orders? This is only allowed before any quantity is received.`
+      `Cancel ${order.reference || `PO #${order.id}`} and its remaining unreceived quantities?${receivedQuantity > 0 ? ` The ${receivedQuantity} unit(s) already received will stay in stock.` : ''}`
     );
     if (!confirmed) return;
     setWorkflowPending(`cancel-order-${order.id}`);
@@ -1793,19 +2119,68 @@ function App() {
     setInventoryMessage('');
     try {
       await cancelPurchaseOrder(order.id);
-      await refreshInventorySections();
-      setInventoryMessage(`${order.reference || `PO #${order.id}`} removed from pending orders.`);
+      const refreshFailures = await refreshInventorySections();
+      if (refreshFailures.length) {
+        setInventoryError(`Cancelled ${order.reference || `PO #${order.id}`}, but could not refresh inventory: ${refreshFailures.join(' ')}`);
+      } else {
+        setInventoryMessage(`${order.reference || `PO #${order.id}`} cancelled. Received quantities remain in stock.`);
+      }
     } catch (error) {
-      setInventoryError(`Could not remove ${order.reference || `PO #${order.id}`}: ${error.message}`);
+      setInventoryError(`Could not cancel ${order.reference || `PO #${order.id}`}: ${error.message}`);
+    } finally {
+      setWorkflowPending('');
+    }
+  };
+
+  const removeAllPendingPurchaseOrders = async () => {
+    if (workflowPending || cancellablePendingPurchaseOrders.length === 0) return;
+    const receivedQuantity = cancellablePendingPurchaseOrders.reduce(
+      (total, order) => total + (order.lines || []).reduce(
+        (orderTotal, line) => orderTotal + Number(line.receivedQuantity || 0),
+        0
+      ),
+      0
+    );
+    const confirmed = window.confirm(
+      `Cancel all ${cancellablePendingPurchaseOrders.length} pending purchase order(s) and their remaining unreceived quantities?${receivedQuantity > 0 ? ` The ${receivedQuantity} unit(s) already received will stay in stock.` : ''}`
+    );
+    if (!confirmed) return;
+    setWorkflowPending('cancel-all-orders');
+    setInventoryError('');
+    setInventoryMessage('');
+    const failedOrders = [];
+    let removedCount = 0;
+    try {
+      for (const order of cancellablePendingPurchaseOrders) {
+        try {
+          await cancelPurchaseOrder(order.id);
+          removedCount += 1;
+        } catch (error) {
+          failedOrders.push(`${order.reference || `PO #${order.id}`}: ${error.message}`);
+        }
+      }
+      const refreshFailures = await refreshInventorySections();
+      if (failedOrders.length > 0) {
+        setInventoryError(
+          `Cancelled ${removedCount} pending order(s). Could not cancel: ${failedOrders.join('; ')}`
+        );
+      } else if (refreshFailures.length > 0) {
+        setInventoryError(`Cancelled ${removedCount} pending order(s), but could not refresh inventory: ${refreshFailures.join(' ')}`);
+      } else {
+        setInventoryMessage(`Cancelled ${removedCount} pending purchase order(s). Already received quantities remain in stock.`);
+      }
+    } catch (error) {
+      setInventoryError(`Could not refresh pending orders after cancelling ${removedCount}: ${error.message}`);
     } finally {
       setWorkflowPending('');
     }
   };
 
   const returnDamagedItemToSupplier = async (item) => {
+    const returnable = Number(item.remainingQuantity) - Number(item.returnCancelledQuantity || 0);
     const quantity = Number(supplierReturnQuantities[item.id]);
-    if (!Number.isInteger(quantity) || quantity <= 0 || quantity > item.remainingQuantity) {
-      setInventoryError(`Enter a whole-number supplier return quantity from 1 to ${item.remainingQuantity}.`);
+    if (!Number.isInteger(quantity) || quantity <= 0 || quantity > returnable) {
+      setInventoryError(`Enter a whole-number supplier return quantity from 1 to ${returnable}.`);
       return;
     }
     const confirmed = window.confirm(
@@ -1828,21 +2203,108 @@ function App() {
     }
   };
 
-  const removeDamagedItemFromList = async (item) => {
+  const cancelDamagedItemSupplierReturn = async (item) => {
     if (workflowPending) return;
+    const returnable = Number(item.remainingQuantity) - Number(item.returnCancelledQuantity || 0);
     const confirmed = window.confirm(
-      `Remove ${item.sku} from the damaged-items list? The remaining ${item.remainingQuantity} damaged unit(s) will be written off from physical stock and cannot be returned to the supplier.`
+      `Cancel the supplier return for ${returnable} damaged ${item.sku} unit(s)? The item will be removed from the pending return list, but the units will remain quarantined and in stock.`
     );
     if (!confirmed) return;
-    setWorkflowPending(`remove-damaged-${item.id}`);
+    setWorkflowPending(`cancel-damaged-return-${item.id}`);
     setInventoryError('');
     setInventoryMessage('');
     try {
-      await removeDamagedItem(item.id);
-      await refreshInventorySections();
-      setInventoryMessage(`Removed ${item.sku} from the damaged-items list and wrote off ${item.remainingQuantity} unit(s).`);
+      await cancelDamagedItemReturn(item.id);
+      const refreshFailures = await refreshInventorySections();
+      if (refreshFailures.length) {
+        setInventoryError(`Cancelled the supplier return for ${item.sku}, but could not refresh inventory: ${refreshFailures.join(' ')}`);
+      } else {
+        setInventoryMessage(`Cancelled the supplier return for ${item.sku}. It was removed from pending returns; the units remain quarantined in stock.`);
+      }
     } catch (error) {
-      setInventoryError(`Could not remove damaged ${item.sku}: ${error.message}`);
+      setInventoryError(`Could not cancel the supplier return for ${item.sku}: ${error.message}`);
+    } finally {
+      setWorkflowPending('');
+    }
+  };
+
+  const cancelPurchaseOrderSupplierReturn = async (order, line) => {
+    if (workflowPending) return;
+    const returnable = Number(line.receivedQuantity)
+      - Number(line.returnedQuantity || 0)
+      - Number(line.returnCancelledQuantity || 0);
+    const confirmed = window.confirm(
+      `Cancel the supplier return for ${returnable} ${line.sku} unit(s) from ${order.reference || `PO #${order.id}`}? The units will remain in stock.`
+    );
+    if (!confirmed) return;
+    setWorkflowPending(`cancel-po-return-${order.id}-${line.id}`);
+    setInventoryError('');
+    setInventoryMessage('');
+    try {
+      await cancelPurchaseOrderLineReturn(order.id, line.id);
+      const refreshFailures = await refreshInventorySections();
+      if (refreshFailures.length) {
+        setInventoryError(`Cancelled the supplier return for ${line.sku}, but could not refresh inventory: ${refreshFailures.join(' ')}`);
+      } else {
+        setInventoryMessage(`Cancelled the supplier return for ${line.sku}. The units remain in stock.`);
+      }
+    } catch (error) {
+      setInventoryError(`Could not cancel the supplier return for ${line.sku}: ${error.message}`);
+    } finally {
+      setWorkflowPending('');
+    }
+  };
+
+  const cancelAllPendingSupplierReturns = async () => {
+    const pendingReturnCount = damagedItemsReadyForReturn.length + purchaseOrderLinesReadyForReturn.length;
+    if (workflowPending || pendingReturnCount === 0) return;
+    const damagedUnits = damagedItemsReadyForReturn.reduce(
+      (total, item) => total + Number(item.remainingQuantity) - Number(item.returnCancelledQuantity || 0),
+      0
+    );
+    const receivedUnits = purchaseOrderLinesReadyForReturn.reduce(
+      (total, { line }) => total + Number(line.receivedQuantity)
+        - Number(line.returnedQuantity || 0) - Number(line.returnCancelledQuantity || 0),
+      0
+    );
+    const confirmed = window.confirm(
+      `Cancel all ${pendingReturnCount} pending supplier return(s)? ${damagedUnits} damaged unit(s) will remain quarantined and ${receivedUnits} received unit(s) will remain in stock. No stock will be written off by this action.`
+    );
+    if (!confirmed) return;
+    setWorkflowPending('cancel-all-returns');
+    setInventoryError('');
+    setInventoryMessage('');
+    const failures = [];
+    let cancelledCount = 0;
+    try {
+      for (const item of damagedItemsReadyForReturn) {
+        try {
+          await cancelDamagedItemReturn(item.id);
+          cancelledCount += 1;
+        } catch (error) {
+          failures.push(`${item.sku}: ${error.message}`);
+        }
+      }
+      for (const { order, line } of purchaseOrderLinesReadyForReturn) {
+        try {
+          await cancelPurchaseOrderLineReturn(order.id, line.id);
+          cancelledCount += 1;
+        } catch (error) {
+          failures.push(`${line.sku} (${order.reference || `PO #${order.id}`}): ${error.message}`);
+        }
+      }
+      const refreshFailures = await refreshInventorySections();
+      if (failures.length > 0) {
+        setInventoryError(
+          `Cancelled ${cancelledCount} pending return(s). Could not cancel: ${failures.join('; ')}`
+        );
+      } else if (refreshFailures.length > 0) {
+        setInventoryError(`Cancelled ${cancelledCount} pending return(s), but could not refresh inventory: ${refreshFailures.join(' ')}`);
+      } else {
+        setInventoryMessage(`Cancelled ${cancelledCount} pending supplier return(s). No stock was removed.`);
+      }
+    } catch (error) {
+      setInventoryError(`Could not refresh inventory after cancelling ${cancelledCount} pending return(s): ${error.message}`);
     } finally {
       setWorkflowPending('');
     }
@@ -1851,12 +2313,14 @@ function App() {
   const openStockHistory = async (product) => {
     setStockHistoryProduct(product);
     setStockHistory([]);
-    setInventoryError('');
+    setStockHistoryError('');
+    setStockHistoryLoading(true);
     try {
       setStockHistory(await fetchInventoryMovements(product.id));
     } catch (error) {
-      setInventoryError(error.message);
-      setStockHistoryProduct(null);
+      setStockHistoryError(error.message || 'Unable to load stock movement history.');
+    } finally {
+      setStockHistoryLoading(false);
     }
   };
 
@@ -1999,12 +2463,21 @@ function App() {
         email: selectedCustomer.email || '',
         prescriptionOd: selectedCustomer.prescriptionOd || selectedCustomer.prescription_od || '',
         prescriptionOs: selectedCustomer.prescriptionOs || selectedCustomer.prescription_os || '',
+        readingPower: selectedCustomer.readingPower || selectedCustomer.reading_power || '',
+        prescriptionOdAstigmatism: selectedCustomer.prescriptionOdAstigmatism || selectedCustomer.prescription_od_astigmatism || '',
+        prescriptionOsAstigmatism: selectedCustomer.prescriptionOsAstigmatism || selectedCustomer.prescription_os_astigmatism || '',
         pd: selectedCustomer.pd || '',
         rxBy: selectedCustomer.rxBy || selectedCustomer.rx_by || ''
       };
       Object.entries(values).forEach(([name, value]) => {
         const field = form.elements.namedItem(name);
         if (field) field.value = value;
+      });
+    } else {
+      ['prescriptionOd', 'prescriptionOs', 'readingPower', 'prescriptionOdAstigmatism',
+        'prescriptionOsAstigmatism', 'pd', 'rxBy'].forEach((name) => {
+        const field = form.elements.namedItem(name);
+        if (field) field.value = '';
       });
     }
     handleTransactionPreviewChange({ currentTarget: form });
@@ -2092,17 +2565,16 @@ function App() {
         itemStatus
       });
 
-      const [projectData, refreshedInventory] = await Promise.all([
-        fetchProjectData(),
+      const [refreshedTransactions, refreshedInventory] = await Promise.all([
+        fetchTransactions(),
         fetchInventory()
       ]);
       const savedTransactionId = transaction.txnId || transaction.tx_id || transaction.id;
-      const refreshedTransactions = Array.isArray(projectData.transactions) ? projectData.transactions : [];
-      const savedTransactions = refreshedTransactions.some((entry) =>
+      const transactionRecords = Array.isArray(refreshedTransactions) ? refreshedTransactions : [];
+      const savedTransactions = transactionRecords.some((entry) =>
         (entry.txnId || entry.tx_id || entry.id) === savedTransactionId)
-        ? refreshedTransactions : [transaction, ...refreshedTransactions];
+        ? transactionRecords : [transaction, ...transactionRecords];
       setTransactions(savedTransactions);
-      setCustomerList(Array.isArray(projectData.customers) ? projectData.customers : []);
       if (Array.isArray(refreshedInventory)) setInventoryProducts(refreshedInventory.map(normalizeInventoryProduct));
       const savedDate = transaction.txDate || transaction.tx_date || localDateKey();
       const savedTime = transaction.txTime || transaction.tx_time || new Date().toTimeString().slice(0, 5);
@@ -2165,7 +2637,19 @@ function App() {
   const handleEditUser = (user) => {
     setEditingUser(user);
     setShowUserForm(true);
+    setUserError('');
+    setUserMessage('');
     setUserForm({ username: user.username, password: '', displayName: user.displayName, role: user.role });
+    setUserPasswordConfirm('');
+  };
+
+  const closeUserForm = () => {
+    if (userFormSaving) return;
+    setShowUserForm(false);
+    setEditingUser(null);
+    setUserForm({ username: '', password: '', displayName: '', role: 'STAFF' });
+    setUserPasswordConfirm('');
+    setUserError('');
   };
 
   const handleDeleteUser = async (userId) => {
@@ -2182,6 +2666,7 @@ function App() {
 
   const handleUserSubmit = async (event) => {
     event.preventDefault();
+    if (userFormSaving) return;
     setUserError('');
     setUserMessage('');
 
@@ -2196,30 +2681,88 @@ function App() {
       setUserError('Please provide username, display name, role, and password for new users.');
       return;
     }
+    if (payload.password && payload.password.length < 12) {
+      setUserError('Passwords must be at least 12 characters.');
+      return;
+    }
+    if ((payload.password || userPasswordConfirm) && userPasswordConfirm.trim() !== payload.password) {
+      setUserError('Passwords do not match.');
+      return;
+    }
+    const normalizeAccountField = (value) => value.trim().toLowerCase();
+    const duplicateUsername = users.some((user) =>
+      user.id !== editingUser?.id
+      && normalizeAccountField(user.username) === normalizeAccountField(payload.username)
+    );
+    if (duplicateUsername) {
+      setUserError('That username is already in use. Choose a different username.');
+      return;
+    }
+    const duplicateDisplayName = users.some((user) =>
+      user.id !== editingUser?.id
+      && normalizeAccountField(user.displayName) === normalizeAccountField(payload.displayName)
+    );
+    if (duplicateDisplayName) {
+      setUserError('That display name is already in use. Choose a different name.');
+      return;
+    }
 
+    if (!editingUser) {
+      setAccountCreationConfirmError('');
+      setPendingAccountCreation({ payload, source: 'management' });
+      return;
+    }
+
+    setUserFormSaving(true);
     try {
-      const saved = editingUser
-        ? await updateUser(editingUser.id, payload)
-        : await createUser(payload);
+      const saved = await updateUser(editingUser.id, payload);
 
       const normalizedSaved = {
         ...saved,
         role: saved.role?.toString().toUpperCase()
       };
 
-      setUsers((prev) => {
-        if (editingUser) {
-          return prev.map((user) => (user.id === normalizedSaved.id ? normalizedSaved : user));
-        }
-        return [normalizedSaved, ...prev];
-      });
+      setUsers((prev) => prev.map((user) => (user.id === normalizedSaved.id ? normalizedSaved : user)));
 
-      setUserMessage(editingUser ? 'User updated successfully.' : 'User added successfully.');
+      setUserMessage('User updated successfully.');
       setShowUserForm(false);
       setEditingUser(null);
       setUserForm({ username: '', password: '', displayName: '', role: 'STAFF' });
+      setUserPasswordConfirm('');
     } catch (error) {
       setUserError(error.message);
+    } finally {
+      setUserFormSaving(false);
+    }
+  };
+
+  const confirmAccountCreation = async () => {
+    if (!pendingAccountCreation || accountCreationSaving) return;
+    setAccountCreationSaving(true);
+    setAccountCreationConfirmError('');
+    try {
+      const created = await createUser(pendingAccountCreation.payload);
+      const normalizedCreate = { ...created, role: created.role?.toString().toUpperCase() };
+      setUsers((prev) => [normalizedCreate, ...prev]);
+      if (pendingAccountCreation.source === 'management') {
+        setUserMessage('User added successfully.');
+        setShowUserForm(false);
+        setEditingUser(null);
+        setUserForm({ username: '', password: '', displayName: '', role: 'STAFF' });
+        setUserPasswordConfirm('');
+      } else {
+        setProfileAccountMessage('Account created successfully.');
+        setShowAddAccountForm(false);
+        setNewAccountForm({ username: '', password: '', confirmPassword: '', displayName: '', role: 'STAFF' });
+      }
+      setPendingAccountCreation(null);
+    } catch (error) {
+      const message = error.message || 'Unable to create account.';
+      setAccountCreationConfirmError(message);
+      if (pendingAccountCreation.source === 'management') setUserError(message);
+      else setProfileAccountError(message);
+    } finally {
+      setAccountCreationSaving(false);
     }
   };
 
@@ -2231,21 +2774,27 @@ function App() {
       setLoggedInUser(user);
       setLoginUsername('');
       setLoginPassword('');
-      setCurrentPage('dashboard');
+      setCurrentPage(user.role === 'STAFF' ? 'inventory' : user.role === 'CASHIER' ? 'pos' : 'dashboard');
     } catch (error) {
       setLoginError(error.message || 'Login failed. Check your credentials.');
     }
   };
 
   const handleLogout = async () => {
+    if (profileLogoutSaving) return;
+    setProfileLogoutSaving(true);
+    setProfileLogoutError('');
     try {
       await logoutUser();
       clearAuthenticatedRecords();
       setLoggedInUser(null);
       setLoginError('');
       setCurrentPage('dashboard');
+      setShowLogoutConfirmation(false);
     } catch (error) {
-      setLoginError(error.message);
+      setProfileLogoutError(error.message);
+    } finally {
+      setProfileLogoutSaving(false);
     }
   };
 
@@ -2263,13 +2812,21 @@ function App() {
         alert('Username and display name are required.');
         return;
       }
+      if (payload.password && payload.password.length < 12) {
+        alert('Passwords must be at least 12 characters.');
+        return;
+      }
+      if (payload.password && profileFormData.confirmPassword.trim() !== payload.password) {
+        alert('New password and confirmation do not match.');
+        return;
+      }
 
       const updated = await updateUser(loggedInUser.id, payload);
       const normalizedUpdate = { ...updated, role: updated.role?.toString().toUpperCase() };
       
       setLoggedInUser(normalizedUpdate);
       setEditingOwnProfile(false);
-      setProfileFormData({ username: '', password: '', displayName: '' });
+      setProfileFormData({ username: '', password: '', confirmPassword: '', displayName: '' });
       alert('Profile updated successfully!');
     } catch (error) {
       alert('Error updating profile: ' + error.message);
@@ -2302,11 +2859,11 @@ function App() {
 
   const handleDeleteAccount = async () => {
     if (!deleteConfirmation) return;
-    if (deleteConfirmationText.toLowerCase() !== 'yes') {
-      alert('You must type "yes" to confirm deletion.');
+    if (deleteConfirmationText.trim().toLowerCase() !== 'confirm') {
       return;
     }
 
+    setDeletingAccount(true);
     try {
       await deleteUser(deleteConfirmation.id);
       setUsers((prev) => prev.filter((user) => user.id !== deleteConfirmation.id));
@@ -2315,6 +2872,8 @@ function App() {
       alert('Account deleted successfully!');
     } catch (error) {
       alert('Error deleting account: ' + error.message);
+    } finally {
+      setDeletingAccount(false);
     }
   };
 
@@ -2334,31 +2893,60 @@ function App() {
     }
   };
 
+  const loadAuditLogs = async () => {
+    const requestId = ++auditLogsRequest.current;
+    setAuditLogsLoading(true);
+    setAuditLogsError('');
+    try {
+      const logs = await fetchAuditLogs();
+      if (requestId === auditLogsRequest.current) {
+        setAuditLogs(Array.isArray(logs) ? logs : []);
+      }
+    } catch (error) {
+      if (requestId === auditLogsRequest.current) {
+        setAuditLogsError(error.message || 'Unable to load audit logs.');
+        setAuditLogs([]);
+      }
+    } finally {
+      if (requestId === auditLogsRequest.current) {
+        setAuditLogsLoading(false);
+      }
+    }
+  };
+
   const handleAddAccount = async (event) => {
     event.preventDefault();
-    try {
-      const payload = {
-        username: newAccountForm.username.trim(),
-        password: newAccountForm.password.trim(),
-        displayName: newAccountForm.displayName.trim(),
-        role: newAccountForm.role
-      };
-
-      if (!payload.username || !payload.password || !payload.displayName || !payload.role) {
-        alert('Please fill all required fields.');
-        return;
-      }
-
-      const created = await createUser(payload);
-      const normalizedCreate = { ...created, role: created.role?.toString().toUpperCase() };
-      
-      setUsers((prev) => [normalizedCreate, ...prev]);
-      setShowAddAccountForm(false);
-      setNewAccountForm({ username: '', password: '', displayName: '', role: 'STAFF' });
-      alert('Account created successfully!');
-    } catch (error) {
-      alert('Error creating account: ' + error.message);
+    setProfileAccountError('');
+    setProfileAccountMessage('');
+    const payload = {
+      username: newAccountForm.username.trim(),
+      password: newAccountForm.password,
+      displayName: newAccountForm.displayName.trim(),
+      role: newAccountForm.role
+    };
+    if (!payload.username || !payload.password || !payload.displayName || !payload.role) {
+      setProfileAccountError('Please fill all required fields.');
+      return;
     }
+    if (payload.password.length < 12) {
+      setProfileAccountError('Passwords must be at least 12 characters.');
+      return;
+    }
+    if (newAccountForm.confirmPassword !== payload.password) {
+      setProfileAccountError('Passwords do not match.');
+      return;
+    }
+    const normalizeAccountField = (value) => value.trim().toLowerCase();
+    if (users.some((user) => normalizeAccountField(user.username) === normalizeAccountField(payload.username))) {
+      setProfileAccountError('That username is already in use. Choose a different username.');
+      return;
+    }
+    if (users.some((user) => normalizeAccountField(user.displayName) === normalizeAccountField(payload.displayName))) {
+      setProfileAccountError('That display name is already in use. Choose a different name.');
+      return;
+    }
+    setAccountCreationConfirmError('');
+    setPendingAccountCreation({ payload, source: 'profile' });
   };
 
   if (authLoading) {
@@ -2440,10 +3028,16 @@ function App() {
     : { subtotal: 0, total: 0, paidNow: 0, remainingBalance: 0 };
   const prescriptionBeforeOd = selectedCustomer?.prescriptionOd || selectedCustomer?.prescription_od || '';
   const prescriptionBeforeOs = selectedCustomer?.prescriptionOs || selectedCustomer?.prescription_os || '';
+  const prescriptionBeforeReadingPower = selectedCustomer?.readingPower || selectedCustomer?.reading_power || '';
+  const prescriptionBeforeOdAstigmatism = selectedCustomer?.prescriptionOdAstigmatism || selectedCustomer?.prescription_od_astigmatism || '';
+  const prescriptionBeforeOsAstigmatism = selectedCustomer?.prescriptionOsAstigmatism || selectedCustomer?.prescription_os_astigmatism || '';
   const prescriptionBeforePd = selectedCustomer?.pd || '';
   const prescriptionBeforeRxBy = selectedCustomer?.rxBy || selectedCustomer?.rx_by || '';
   const prescriptionChangedOd = prescriptionDraft.prescriptionOd.trim() !== prescriptionBeforeOd;
   const prescriptionChangedOs = prescriptionDraft.prescriptionOs.trim() !== prescriptionBeforeOs;
+  const prescriptionChangedReadingPower = prescriptionDraft.readingPower.trim() !== prescriptionBeforeReadingPower;
+  const prescriptionChangedOdAstigmatism = prescriptionDraft.prescriptionOdAstigmatism.trim() !== prescriptionBeforeOdAstigmatism;
+  const prescriptionChangedOsAstigmatism = prescriptionDraft.prescriptionOsAstigmatism.trim() !== prescriptionBeforeOsAstigmatism;
   const prescriptionChangedPd = prescriptionDraft.pd.trim() !== prescriptionBeforePd;
   const prescriptionChangedRxBy = prescriptionDraft.rxBy.trim() !== prescriptionBeforeRxBy;
   const customerPurchaseHistory = customerPurchaseHistoryRecords;
@@ -2459,7 +3053,10 @@ function App() {
         <nav className="sidebar-nav">
           {navItems.map((group) => {
             const visibleItems = group.items.filter((item) => {
+              if (isCashier && !['pos', 'records'].includes(item.id)) return false;
+              if (isStaff && item.id !== 'inventory') return false;
               if (item.requiredRole && !isAdmin) return false;
+              if (item.requiredSuperAdmin && !isSuperAdmin) return false;
               if (item.hideForStaff && isStaff) return false;
               return true;
             });
@@ -2472,7 +3069,10 @@ function App() {
                     <div
                       key={item.id}
                       className={`nav-item${currentPage === item.id ? ' active' : ''}`}
-                      onClick={() => setCurrentPage(item.id)}
+                      onClick={() => {
+                        setCurrentPage(item.id);
+                        if (item.id === 'audit') loadAuditLogs();
+                      }}
                     >
                       {item.label}
                       {item.id === 'inventory' && lowStockProducts.length > 0 ? (
@@ -2488,13 +3088,20 @@ function App() {
 
         <div className="sidebar-footer">
           <div className="user-chip" onClick={() => {
-            loadActivityHistory(loggedInUser?.id);
+            if (isAdmin) loadActivityHistory(loggedInUser?.id);
             setShowProfileModal(true);
-          }} style={{ cursor: 'pointer' }}>
+          }} style={{ cursor: 'pointer' }} role="button" tabIndex={0}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                if (isAdmin) loadActivityHistory(loggedInUser?.id);
+                setShowProfileModal(true);
+              }
+            }}>
             <div className="user-avatar">{loggedInUser?.displayName?.charAt(0) || 'A'}</div>
             <div>
-              <div className="user-name">{loggedInUser?.displayName || 'Admin User'}</div>
-              <div className="user-role">{currentUserRoleLabel || 'Store Manager'}</div>
+              <div className="user-name">{loggedInUser?.displayName || 'Signed-in user'}</div>
+              <div className="user-role">{currentUserRoleLabel || 'Account'}</div>
             </div>
           </div>
         </div>
@@ -2508,19 +3115,81 @@ function App() {
           <span className="topbar-breadcrumb">{labels[1]}</span>
           <div className="topbar-right">
             <div className="topbar-date">{currentDateLabel}</div>
-            <button className="btn btn-secondary btn-sm" type="button" onClick={handleLogout} style={{ marginRight: 10 }}>Log out</button>
-            <button
-              className="notif-btn"
-              type="button"
-              onClick={() => setCurrentPage('dashboard')}
-              aria-label={`Open alerts, ${lowStockProducts.length} low-stock products`}
-            >
-              <svg className="notif-icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
-              </svg>
-              Alerts
-              {lowStockProducts.length > 0 ? <span className="notif-dot" /> : null}
+            <button className="btn btn-secondary btn-sm" type="button" onClick={() => {
+              setProfileLogoutError('');
+              setShowLogoutConfirmation(true);
+            }} disabled={profileLogoutSaving} style={{ marginRight: 10 }}>
+              {profileLogoutSaving ? 'Logging out…' : 'Log out'}
             </button>
+            {!isCashier && <div className="notification-control">
+              <button
+                className="notif-btn"
+                type="button"
+                onClick={() => setNotificationPanelOpen((open) => !open)}
+                aria-expanded={notificationPanelOpen}
+                aria-controls="notification-panel"
+                aria-label={`Notifications, ${notificationCount} unread`}
+              >
+                <svg className="notif-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
+                </svg>
+                Notifications
+                {notificationCount > 0 ? <span className="notification-count">{notificationCount}</span> : null}
+              </button>
+              {notificationPanelOpen ? (
+                <section className="notification-panel" id="notification-panel" aria-label="Notifications">
+                  <div className="notification-panel-header">
+                    <strong>Notifications</strong>
+                    <button className="btn btn-secondary btn-sm" type="button" onClick={() => setNotificationPanelOpen(false)}>Close</button>
+                  </div>
+                  {staffRequestError && isAdmin ? <p className="workflow-error" role="alert">{staffRequestError}</p> : null}
+                  <div className="notification-group">
+                    <div className="notification-group-title">Low stock alerts ({inventoryAlerts.length})</div>
+                    {inventoryAlerts.length ? inventoryAlerts.map((product) => (
+                      <button
+                        className="notification-item"
+                        key={`alert-${product.id}`}
+                        type="button"
+                        onClick={() => openInventoryProductFromNotification(product.id)}
+                      >
+                        <span className={`status-dot ${product.status === 'Critical' ? 'dot-red' : 'dot-orange'}`} />
+                        <span className="notification-item-copy">
+                          <strong>{product.name}</strong>
+                          <span>{product.sellable} sellable units · {product.status}</span>
+                        </span>
+                        <span className="notification-item-action">Open</span>
+                      </button>
+                    )) : <p className="notification-empty">No low stock alerts.</p>}
+                  </div>
+                  {isAdmin ? (
+                    <div className="notification-group">
+                      <div className="notification-group-title">Staff requests ({activeStaffRequests.length})</div>
+                      {activeStaffRequests.length ? activeStaffRequests.map((request) => (
+                        <article className="notification-request" key={`request-${request.id}`}>
+                          <button
+                            className="notification-item"
+                            type="button"
+                            onClick={() => openInventoryProductFromNotification(request.productId)}
+                          >
+                            <span className="notification-item-copy">
+                              <strong>{request.requestType.replace('_', ' ')} · {request.productName}</strong>
+                              <span>From {request.staffName}{request.quantity ? ` · Quantity: ${request.quantity}` : ''}</span>
+                              <span>{request.note || 'No additional note.'}</span>
+                            </span>
+                            <span className="notification-item-action">Open</span>
+                          </button>
+                          <button className="btn btn-secondary btn-sm notification-resolve" type="button"
+                            onClick={() => {
+                              setStaffRequestError('');
+                              setRequestToResolve(request);
+                            }}>Mark resolved</button>
+                        </article>
+                      )) : <p className="notification-empty">No new staff requests.</p>}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+            </div>}
           </div>
         </div>
 
@@ -2682,6 +3351,8 @@ function App() {
                       <option value="PRESCRIPTION">Prescription</option>
                       <option value="SUNGLASSES">Sunglasses</option>
                       <option value="ONLY FRAME">Only Frame</option>
+                      <option value="KIDS">Kids</option>
+                      <option value="CONTACT LENSES">Contact Lenses</option>
                       <option value="ACCESSORIES">Accessories</option>
                     </select>
                   </div>
@@ -2692,59 +3363,71 @@ function App() {
                     <span>Customer Information</span>
                     <span className="transaction-note-tag">{selectedItemType === 'ACCESSORIES' ? 'Optional for accessories' : 'Required'}</span>
                   </div>
-                  <div className="transaction-note-grid">
-                    <div className="transaction-note-field">
-                      <label htmlFor="pos-customer-id">Select an existing customer (optional)</label>
-                      <select id="pos-customer-id" className="transaction-note-select" name="customerId"
-                        defaultValue="" onChange={handlePosCustomerSelection}>
-                        <option value="">New customer / enter details below</option>
-                        {customerList.map((customer) => (
-                          <option key={customer.id} value={customer.id}>
-                            {customer.name}{customer.contactNumber || customer.contact_number
-                              ? ` · ${customer.contactNumber || customer.contact_number}` : ''}
-                          </option>
-                        ))}
-                      </select>
+                  {selectedItemType === 'CONTACT LENSES' ? (
+                    <div className="transaction-note-grid">
+                      <div className="transaction-note-field">
+                        <label htmlFor="contact-lens-customer-name">Name</label>
+                        <input id="contact-lens-customer-name" className="transaction-note-input"
+                          name="customerName" type="text" placeholder="Customer name" required />
+                      </div>
                     </div>
-                  </div>
-                  <div className="transaction-note-grid two-col">
-                    <div className="transaction-note-field">
-                      <label>Name</label>
-                      <input className="transaction-note-input" name="customerName" type="text" placeholder={selectedItemType === 'ACCESSORIES' ? 'Optional for accessories' : 'Full name'} required={selectedItemType !== 'ACCESSORIES'}
-                        onChange={(event) => {
-                          const customerField = event.currentTarget.form?.elements.namedItem('customerId');
-                          if (customerField) customerField.value = '';
-                        }} />
-                    </div>
-                    <div className="transaction-note-field">
-                      <label>Age</label>
-                      <input className="transaction-note-input" name="age" type="number" min="1" placeholder="Age" />
-                    </div>
-                  </div>
-                  <div className="transaction-note-grid">
-                    <div className="transaction-note-field">
-                      <label>Address</label>
-                      <input className="transaction-note-input" name="address" type="text" placeholder="Address" />
-                    </div>
-                  </div>
-                  <div className="transaction-note-grid two-col">
-                    <div className="transaction-note-field">
-                      <label>Number</label>
-                      <input className="transaction-note-input" name="contactNumber" type="tel" placeholder="Contact number" />
-                    </div>
-                    <div className="transaction-note-field">
-                      <label>Email</label>
-                      <input className="transaction-note-input" name="email" type="email" placeholder="customer@email.com" />
-                    </div>
-                  </div>
-                  <div className="transaction-note-grid">
-                    <div className="transaction-note-field">
-                      <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-                        <input type="checkbox" name="smsConsent" />
-                        Customer agreed to receive transactional SMS at this number
-                      </label>
-                    </div>
-                  </div>
+                  ) : (
+                    <>
+                      <div className="transaction-note-grid">
+                        <div className="transaction-note-field">
+                          <label htmlFor="pos-customer-id">Select an existing customer (optional)</label>
+                          <select id="pos-customer-id" className="transaction-note-select" name="customerId"
+                            defaultValue="" onChange={handlePosCustomerSelection}>
+                            <option value="">New customer / enter details below</option>
+                            {customerList.map((customer) => (
+                              <option key={customer.id} value={customer.id}>
+                                {customer.name}{customer.contactNumber || customer.contact_number
+                                  ? ` · ${customer.contactNumber || customer.contact_number}` : ''}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                      <div className="transaction-note-grid two-col">
+                        <div className="transaction-note-field">
+                          <label>Name</label>
+                          <input className="transaction-note-input" name="customerName" type="text" placeholder={selectedItemType === 'ACCESSORIES' ? 'Optional for accessories' : 'Full name'} required={selectedItemType !== 'ACCESSORIES'}
+                            onChange={(event) => {
+                              const customerField = event.currentTarget.form?.elements.namedItem('customerId');
+                              if (customerField) customerField.value = '';
+                            }} />
+                        </div>
+                        <div className="transaction-note-field">
+                          <label>Age</label>
+                          <input className="transaction-note-input" name="age" type="number" min="1" placeholder="Age" />
+                        </div>
+                      </div>
+                      <div className="transaction-note-grid">
+                        <div className="transaction-note-field">
+                          <label>Address</label>
+                          <input className="transaction-note-input" name="address" type="text" placeholder="Address" />
+                        </div>
+                      </div>
+                      <div className="transaction-note-grid two-col">
+                        <div className="transaction-note-field">
+                          <label>Number</label>
+                          <input className="transaction-note-input" name="contactNumber" type="tel" placeholder="Contact number" />
+                        </div>
+                        <div className="transaction-note-field">
+                          <label>Email</label>
+                          <input className="transaction-note-input" name="email" type="email" placeholder="customer@email.com" />
+                        </div>
+                      </div>
+                      <div className="transaction-note-grid">
+                        <div className="transaction-note-field">
+                          <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                            <input type="checkbox" name="smsConsent" />
+                            Customer agreed to receive transactional SMS at this number
+                          </label>
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div className="card mb-4 transaction-note-card">
@@ -2755,9 +3438,9 @@ function App() {
                   <div className="transaction-note-grid three-col">
                     <div className="transaction-note-field wide">
                       <label>Item</label>
-                      <select className="transaction-note-select" name="item" required>
+                      <select key={selectedItemType} className="transaction-note-select" name="item" required>
                         <option value="">Select a product or service</option>
-                        {inventoryProducts.map((product) => (
+                        {transactionProducts.map((product) => (
                           <option key={product.sku} value={product.id} disabled={sellableQuantity(product) <= 0}>
                             {product.name} — {sellableQuantity(product)} sellable
                           </option>
@@ -2774,7 +3457,7 @@ function App() {
                     </div>
                   </div>
 
-                  {!['SUNGLASSES', 'ONLY FRAME'].includes(selectedItemType) ? (
+                  {selectedItemType === 'PRESCRIPTION' ? (
                     <>
                       <div className="transaction-note-grid two-col">
                         <div className="transaction-note-field">
@@ -2789,16 +3472,16 @@ function App() {
 
                       <div className="transaction-note-grid three-col">
                         <div className="transaction-note-field">
-                          <label>Reading Power</label>
-                          <input className="transaction-note-input" name="readingPower" placeholder="e.g. +1.00" />
+                          <label>OS Astigmatism</label>
+                          <input className="transaction-note-input" name="prescriptionOsAstigmatism" placeholder="e.g. -0.50 × 175" />
                         </div>
                         <div className="transaction-note-field">
                           <label>OD Astigmatism</label>
                           <input className="transaction-note-input" name="prescriptionOdAstigmatism" placeholder="e.g. -0.25 × 180" />
                         </div>
                         <div className="transaction-note-field">
-                          <label>OS Astigmatism</label>
-                          <input className="transaction-note-input" name="prescriptionOsAstigmatism" placeholder="e.g. -0.50 × 175" />
+                          <label>Reading Power</label>
+                          <input className="transaction-note-input" name="readingPower" placeholder="e.g. +1.00" />
                         </div>
                       </div>
 
@@ -2913,7 +3596,7 @@ function App() {
                     </div>
                   </div>
 
-                  {!['ACCESSORIES', 'SUNGLASSES'].includes(selectedItemType) ? (
+                  {!['ACCESSORIES', 'SUNGLASSES', 'KIDS', 'CONTACT LENSES'].includes(selectedItemType) ? (
                     <>
                       <div className="transaction-note-grid">
                         <div className="transaction-note-field">
@@ -2955,10 +3638,12 @@ function App() {
                   </div>
 
                   <div className="transaction-preview-section-label">
-                    {transactionPreview.itemType === 'ACCESSORIES' ? 'Accessory Order' : transactionPreview.itemType === 'PRESCRIPTION' ? 'Customer & Prescription' : 'Customer & Order'}
+                    {transactionPreview.itemType === 'ACCESSORIES' ? 'Accessory Order' : transactionPreview.itemType === 'CONTACT LENSES' ? 'Contact Lens Order' : transactionPreview.itemType === 'PRESCRIPTION' ? 'Customer & Prescription' : 'Customer & Order'}
                   </div>
                   <div className="transaction-preview-lines transaction-preview-customer">
-                    {transactionPreview.itemType !== 'ACCESSORIES' ? (
+                    {transactionPreview.itemType === 'CONTACT LENSES' ? (
+                      <div className="transaction-preview-line"><span>NAME</span><span>{transactionPreview.name || '—'}</span></div>
+                    ) : transactionPreview.itemType !== 'ACCESSORIES' ? (
                       <>
                         <div className="transaction-preview-line"><span>NAME</span><span>{transactionPreview.name || '—'}</span></div>
                         <div className="transaction-preview-line"><span>AGE</span><span>{transactionPreview.age || '—'}</span></div>
@@ -3018,7 +3703,7 @@ function App() {
                     ) : null}
                   </div>
                   <div className="transaction-preview-footer">
-                    {!['ACCESSORIES', 'SUNGLASSES'].includes(transactionPreview.itemType) ? (
+                    {!['ACCESSORIES', 'SUNGLASSES', 'KIDS', 'CONTACT LENSES'].includes(transactionPreview.itemType) ? (
                       <div className="rx-by-block">
                         <span>RX BY</span>
                         <strong>{transactionPreview.rxBy || 'Not assigned'}</strong>
@@ -3086,6 +3771,8 @@ function App() {
                 <option value="prescription">Prescription</option>
                 <option value="sunglasses">Sunglasses</option>
                 <option value="only frame">Only Frame</option>
+                <option value="kids">Kids</option>
+                <option value="contact lenses">Contact Lenses</option>
                 <option value="accessories">Accessories</option>
               </select>
               <select
@@ -3100,28 +3787,41 @@ function App() {
                 <option value="week">This Week</option>
                 <option value="month">This Month</option>
               </select>
-              <button className="btn btn-secondary btn-sm" onClick={exportTransactionsCsv}>Export CSV</button>
               <button className="btn btn-primary btn-sm" onClick={() => setCurrentPage('pos')}>+ New Transaction</button>
             </div>
             <div className="card pending-transactions-card">
               <div className="card-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span>Pending Item Transactions</span>
-                <span className="badge badge-info">{pendingItemRows.length} Processing</span>
+                <div className="flex gap-2" style={{ alignItems: 'center' }}>
+                  <span className="badge badge-info">{pendingItemRows.length} Processing</span>
+                  {pendingItemRows.length > 0 ? (
+                    <button className="btn btn-secondary btn-sm" type="button"
+                      aria-expanded={showAllPendingTransactions}
+                      onClick={() => setShowAllPendingTransactions((showAll) => !showAll)}>
+                      {showAllPendingTransactions ? 'Show less' : `Show all (${pendingItemRows.length})`}
+                    </button>
+                  ) : null}
+                </div>
               </div>
-              {pendingItemRows.length > 0 ? (
+              {pendingItemRows.length > 0 && showAllPendingTransactions ? (
                 <div className="pending-transactions-table-scroll">
                   <table className="data-table">
                     <thead>
-                      <tr><th>TXN ID</th><th>Customer</th><th>Item(s)</th><th>Date</th><th>Item Status</th><th>Payment Status</th><th>Customer Updates</th></tr>
+                      <tr>
+                        <th>TXN ID</th><th>Customer</th><th>Item(s)</th><th>Date</th><th>Item Status</th><th>Payment Status</th>
+                        {!isCashier ? <th>Customer Updates</th> : null}
+                      </tr>
                     </thead>
                     <tbody>
-                      {pendingItemRows.map((record) => (
+                      {visiblePendingItemRows.map((record) => (
                         <tr key={`pending-${record.id}`}>
                           <td className="text-xs" data-label="TXN ID">{record.id}</td>
                           <td className="name" data-label="Customer">{record.customer}</td>
                           <td data-label="Item(s)">{record.item}</td>
                           <td className="text-xs" data-label="Date">{record.date}</td>
-                          <td data-label="Item Status">
+                          <td data-label="Item Status">{isCashier ? (
+                            <span className="badge badge-info">{record.itemStatus}</span>
+                          ) : (
                             <select
                               className={`form-select item-status-select item-status-${record.itemStatus.toLowerCase()}`}
                               value={record.itemStatus === 'Completed' ? 'Completed' : record.itemStatus === 'Ready' ? 'Ready' : 'Processing'}
@@ -3133,16 +3833,16 @@ function App() {
                               <option value="Completed">Completed</option>
                               <option value="Cancelled">Cancel Transaction</option>
                             </select>
-                          </td>
+                          )}</td>
                           <td data-label="Payment Status">
                             <div className="payment-status-cell">
                               <span className={`badge ${record.paymentBadge}`}>{record.paymentStatus}</span>
-                              {record.paymentStatus === 'Deposit' ? (
+                              {!isCashier && record.paymentStatus === 'Deposit' ? (
                                 <button className="btn btn-secondary btn-sm" onClick={() => openPaymentUpdate(record)}>Update</button>
                               ) : null}
                             </div>
                           </td>
-                          <td className="customer-note-cell" data-label="Customer Updates">
+                          {!isCashier ? <td className="customer-note-cell" data-label="Customer Updates">
                             <div className="customer-note-actions">
                               <button
                                 className="btn btn-secondary btn-sm"
@@ -3162,34 +3862,45 @@ function App() {
                                 Note: {record.customerNote}
                               </div>
                             ) : null}
-                          </td>
+                          </td> : null}
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
-              ) : (
+              ) : pendingItemRows.length === 0 ? (
                 <div style={{ color: 'var(--text3)', fontSize: 13 }}>No items are currently being processed.</div>
-              )}
+              ) : null}
             </div>
             <div className="card pending-transactions-card">
               <div className="card-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span>Ready for Pickup</span>
-                <span className="badge badge-warning">{readyItemRows.length} Ready</span>
+                <div className="flex gap-2" style={{ alignItems: 'center' }}>
+                  <span className="badge badge-warning">{readyItemRows.length} Ready</span>
+                  {readyItemRows.length > 0 ? (
+                    <button className="btn btn-secondary btn-sm" type="button"
+                      aria-expanded={showAllReadyTransactions}
+                      onClick={() => setShowAllReadyTransactions((showAll) => !showAll)}>
+                      {showAllReadyTransactions ? 'Show less' : `Show all (${readyItemRows.length})`}
+                    </button>
+                  ) : null}
+                </div>
               </div>
-              {readyItemRows.length > 0 ? (
+              {readyItemRows.length > 0 && showAllReadyTransactions ? (
                 <table className="data-table">
                   <thead>
-                    <tr><th>TXN ID</th><th>Customer</th><th>Item(s)</th><th>Date</th><th>Item Status</th><th>Payment Status</th><th /></tr>
+                    <tr><th>TXN ID</th><th>Customer</th><th>Item(s)</th><th>Date</th><th>Item Status</th><th>Payment Status</th></tr>
                   </thead>
                   <tbody>
-                    {readyItemRows.map((record) => (
+                    {visibleReadyItemRows.map((record) => (
                       <tr key={`ready-${record.id}`}>
                         <td className="text-xs">{record.id}</td>
                         <td className="name">{record.customer}</td>
                         <td>{record.item}</td>
                         <td className="text-xs">{record.date}</td>
-                        <td>
+                        <td>{isCashier ? (
+                          <span className="badge badge-warning">Ready for Pickup</span>
+                        ) : (
                           <select
                             className="form-select item-status-select item-status-ready"
                             value="Ready"
@@ -3201,25 +3912,24 @@ function App() {
                             <option value="Completed">Completed</option>
                             <option value="Cancelled">Cancel Transaction</option>
                           </select>
-                        </td>
+                        )}</td>
                         <td>
                           <div className="payment-status-cell">
                             <span className={`badge ${record.paymentBadge}`}>{record.paymentStatus}</span>
-                            {record.paymentStatus === 'Deposit' ? (
+                            {!isCashier && record.paymentStatus === 'Deposit' ? (
                               <button className="btn btn-secondary btn-sm" onClick={() => openPaymentUpdate(record)}>Update</button>
                             ) : null}
                           </div>
                         </td>
-                        <td />
                       </tr>
                     ))}
                   </tbody>
                 </table>
-              ) : (
+              ) : readyItemRows.length === 0 ? (
                 <div style={{ color: 'var(--text3)', fontSize: 13 }}>No items are ready for pickup.</div>
-              )}
+              ) : null}
             </div>
-            <div className="card pending-transactions-card">
+            {!isCashier ? <div className="card pending-transactions-card">
               <div className="card-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span>Cancel Order - To Refund</span>
                 <span className="badge badge-warning">{cancelledRefundRows.length} Pending Refund</span>
@@ -3254,7 +3964,7 @@ function App() {
               ) : (
                 <div style={{ color: 'var(--text3)', fontSize: 13 }}>No cancelled orders are waiting for a refund.</div>
               )}
-            </div>
+            </div> : null}
             <div className="card">
               <table className="data-table">
                 <thead>
@@ -3271,8 +3981,11 @@ function App() {
                       <td>{record.amount}</td>
                       <td>{record.payment}</td>
                       <td>
-                        {record.itemStatus === 'Completed' || ['Cancelled', 'Voided'].includes(record.itemStatus) ? (
-                          <span className={`badge ${record.itemStatus === 'Completed' ? 'badge-success' : 'badge-danger'}`}>
+                        {isCashier || record.itemStatus === 'Completed' || ['Cancelled', 'Voided'].includes(record.itemStatus) ? (
+                          <span className={`badge ${
+                            ['Cancelled', 'Voided'].includes(record.itemStatus) ? 'badge-danger'
+                              : record.itemStatus === 'Completed' ? 'badge-success' : 'badge-info'
+                          }`}>
                             {record.itemStatus}
                           </span>
                         ) : (
@@ -3292,7 +4005,7 @@ function App() {
                       <td>
                         <div className="payment-status-cell">
                           <span className={`badge ${record.paymentBadge}`}>{record.paymentStatus}</span>
-                          {record.paymentStatus === 'Deposit' ? (
+                          {!isCashier && record.paymentStatus === 'Deposit' ? (
                             <button className="btn btn-secondary btn-sm" onClick={() => openPaymentUpdate(record)}>Update</button>
                           ) : null}
                         </div>
@@ -3353,6 +4066,36 @@ function App() {
                   <div className="form-group"><label className="form-label" htmlFor="register-customer-age">Age</label><input id="register-customer-age" className="form-input" type="number" min="0" max="150" step="1" disabled={Boolean(customerCreatedForHistoricalPurchase)} value={customerFormData.age} onChange={(event) => setCustomerFormData({ ...customerFormData, age: event.target.value })} /></div>
                   <div className="form-group"><label className="form-label" htmlFor="register-customer-email">Email</label><input id="register-customer-email" className="form-input" type="email" maxLength="255" disabled={Boolean(customerCreatedForHistoricalPurchase)} value={customerFormData.email} onChange={(event) => setCustomerFormData({ ...customerFormData, email: event.target.value })} /></div>
                   <div className="form-group"><label className="form-label" htmlFor="register-customer-address">Address</label><input id="register-customer-address" className="form-input" maxLength="255" disabled={Boolean(customerCreatedForHistoricalPurchase)} value={customerFormData.address} onChange={(event) => setCustomerFormData({ ...customerFormData, address: event.target.value })} /></div>
+                  <section className="registration-history-card" aria-labelledby="registration-prescription-title">
+                    <div className="card-title" id="registration-prescription-title">Prescription details (optional)</div>
+                    <p className="text-xs">Enter the prescription from the customer's transaction. Leave blank for sunglasses-only or other customers without a prescription.</p>
+                    <div className="grid-2">
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="register-customer-od">OD</label>
+                        <input id="register-customer-od" className="form-input" maxLength="100" placeholder="e.g. -1.50 / -0.25 x 180" disabled={Boolean(customerCreatedForHistoricalPurchase)} value={customerFormData.prescriptionOd} onChange={(event) => setCustomerFormData({ ...customerFormData, prescriptionOd: event.target.value })} />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="register-customer-os">OS</label>
+                        <input id="register-customer-os" className="form-input" maxLength="100" placeholder="e.g. -1.25 / -0.50 x 175" disabled={Boolean(customerCreatedForHistoricalPurchase)} value={customerFormData.prescriptionOs} onChange={(event) => setCustomerFormData({ ...customerFormData, prescriptionOs: event.target.value })} />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="register-customer-os-astigmatism">OS Astigmatism</label>
+                        <input id="register-customer-os-astigmatism" className="form-input" maxLength="100" placeholder="e.g. -0.50 x 175" disabled={Boolean(customerCreatedForHistoricalPurchase)} value={customerFormData.prescriptionOsAstigmatism} onChange={(event) => setCustomerFormData({ ...customerFormData, prescriptionOsAstigmatism: event.target.value })} />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="register-customer-od-astigmatism">OD Astigmatism</label>
+                        <input id="register-customer-od-astigmatism" className="form-input" maxLength="100" placeholder="e.g. -0.25 x 180" disabled={Boolean(customerCreatedForHistoricalPurchase)} value={customerFormData.prescriptionOdAstigmatism} onChange={(event) => setCustomerFormData({ ...customerFormData, prescriptionOdAstigmatism: event.target.value })} />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="register-customer-reading-power">Reading Power</label>
+                        <input id="register-customer-reading-power" className="form-input" maxLength="100" placeholder="e.g. +1.00" disabled={Boolean(customerCreatedForHistoricalPurchase)} value={customerFormData.readingPower} onChange={(event) => setCustomerFormData({ ...customerFormData, readingPower: event.target.value })} />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="register-customer-pd">PD</label>
+                        <input id="register-customer-pd" className="form-input" maxLength="100" placeholder="e.g. 63mm" disabled={Boolean(customerCreatedForHistoricalPurchase)} value={customerFormData.pd} onChange={(event) => setCustomerFormData({ ...customerFormData, pd: event.target.value })} />
+                      </div>
+                    </div>
+                  </section>
                   <div className="form-group registration-purchase-toggle">
                     <button type="button" className="btn btn-secondary" disabled={Boolean(customerCreatedForHistoricalPurchase) || customerFormSaving}
                       onClick={openRegistrationPurchaseForm}>
@@ -3384,6 +4127,8 @@ function App() {
                                 <option value="LENS ONLY">Lens only</option>
                                 <option value="SUNGLASSES">Sunglasses</option>
                                 <option value="ONLY FRAME">Frame only</option>
+                                <option value="KIDS">Kids</option>
+                                <option value="CONTACT LENSES">Contact lenses</option>
                               </select>
                             </div>
                             <div className="form-group">
@@ -3462,18 +4207,103 @@ function App() {
                 </tbody>
               </table>
             </div>
+            {customerResetError ? <div className="workflow-error" role="alert">{customerResetError}</div> : null}
+            {customerResetMessage ? <div className="workflow-success" role="status">{customerResetMessage}</div> : null}
+            {isSuperAdmin ? (
+              <section className="data-reset-panel" aria-labelledby="customer-reset-title">
+                <div>
+                  <div className="card-title" id="customer-reset-title">Customer data reset</div>
+                  <p className="text-xs">Permanently remove all customer profiles and prescription history. Transaction records will be retained.</p>
+                </div>
+                {!customerResetOpen ? (
+                  <button className="btn btn-danger btn-sm" type="button" onClick={() => {
+                    setCustomerResetError('');
+                    setCustomerResetMessage('');
+                    setCustomerResetOpen(true);
+                  }}>Delete all customers</button>
+                ) : (
+                  <form className="data-reset-form" onSubmit={submitCustomerReset}>
+                    <div className="form-group">
+                      <label className="form-label" htmlFor="customer-reset-password">Super Admin password</label>
+                      <input id="customer-reset-password" className="form-input" type="password" autoComplete="current-password"
+                        required value={customerResetPassword} onChange={(event) => setCustomerResetPassword(event.target.value)} />
+                    </div>
+                    <div className="flex gap-2">
+                      <button className="btn btn-danger btn-sm" type="submit" disabled={customerResetSaving || customerFormSaving}>
+                        {customerResetSaving ? 'Deleting…' : 'Confirm delete all customers'}
+                      </button>
+                      <button className="btn btn-secondary btn-sm" type="button" disabled={customerResetSaving} onClick={() => {
+                        setCustomerResetOpen(false);
+                        setCustomerResetPassword('');
+                        setCustomerResetError('');
+                      }}>Cancel</button>
+                    </div>
+                  </form>
+                )}
+              </section>
+            ) : null}
           </div>
 
           <div className={`page${currentPage === 'inventory' ? ' active' : ''}`}>
             <div className="page-header">
               <div className="page-title">Inventory</div>
-              <div className="page-subtitle">Manage products, purchase receipts, and quarantined damaged items.</div>
+              <div className="page-subtitle">
+                {isStaff ? 'View stock and send a request to the administrators when an item needs attention.' : 'Manage products, purchase receipts, and quarantined damaged items.'}
+              </div>
             </div>
+            {isStaff ? (
+              <section className="card mb-4" aria-labelledby="staff-inventory-request-heading">
+                <div className="card-title" id="staff-inventory-request-heading">Send an inventory request</div>
+                <p className="text-xs">Your request and note will be visible to all Admin and Super Admin accounts. Stock is not changed by submitting this form.</p>
+                <form className="grid-2" onSubmit={handleStaffRequestSubmit}>
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="staff-request-type">Request type</label>
+                    <select id="staff-request-type" className="form-select" value={staffRequestForm.requestType}
+                      onChange={(event) => handleStaffRequestTypeChange(event.target.value)}>
+                      <option value="LOW_STOCK">Low stock</option>
+                      <option value="RESTOCK">Restock needed</option>
+                      <option value="DAMAGED">Damaged item</option>
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="staff-request-product">Product</label>
+                    <select id="staff-request-product" className="form-select" value={staffRequestForm.productId}
+                      onChange={(event) => setStaffRequestForm((form) => ({ ...form, productId: event.target.value }))} required>
+                      <option value="">Select a product</option>
+                      {inventoryProducts.map((product) => (
+                        <option key={product.id} value={product.id}>{product.name} · {product.sku}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="staff-request-quantity">Quantity (optional)</label>
+                    <input id="staff-request-quantity" className="form-input" type="number" min="1" step="1"
+                      value={staffRequestForm.quantity}
+                      onChange={(event) => setStaffRequestForm((form) => ({ ...form, quantity: event.target.value }))} />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label" htmlFor="staff-request-note">Note</label>
+                    <textarea id="staff-request-note" className="form-input" rows="3" maxLength="500"
+                      value={staffRequestForm.note}
+                      onChange={(event) => setStaffRequestForm((form) => ({ ...form, note: event.target.value }))} />
+                  </div>
+                  {staffRequestError ? <p role="alert" style={{ color: 'var(--red)' }}>{staffRequestError}</p> : null}
+                  {staffRequestMessage ? <p role="status" style={{ color: 'var(--green)' }}>{staffRequestMessage}</p> : null}
+                  <div className="form-group" style={{ alignSelf: 'flex-end' }}>
+                    <button className="btn btn-primary" type="submit" disabled={staffRequestSaving || inventoryProducts.length === 0}>
+                      {staffRequestSaving ? 'Sending…' : 'Send request to admins'}
+                    </button>
+                  </div>
+                </form>
+              </section>
+            ) : null}
             <div className="kpi-grid">
               <div className="kpi-card green"><div className="kpi-label">Products</div><div className="kpi-value">{totalSkus}</div><div className="kpi-sub">Every product returned by inventory API</div></div>
-              <div className="kpi-card blue"><div className="kpi-label">Sellable Units</div><div className="kpi-value">{totalSellableQuantity}</div><div className="kpi-sub">Current sellable quantity</div></div>
-              <div className="kpi-card gold"><div className="kpi-label">Total Physical Units</div><div className="kpi-value">{totalPhysicalQuantity}</div><div className="kpi-sub">{totalDamagedQuantity} damaged / quarantined, excluded from sellable</div></div>
-              <div className="kpi-card red"><div className="kpi-label">Open Purchase Orders</div><div className="kpi-value">{openPurchaseOrderCount}</div><div className="kpi-sub">Awaiting receipt</div></div>
+              <div className="kpi-card blue"><div className="kpi-label">{isStaff ? 'Units in stock' : 'Sellable Units'}</div><div className="kpi-value">{totalSellableQuantity}</div><div className="kpi-sub">{isStaff ? 'Current inventory quantity' : 'Current sellable quantity'}</div></div>
+              {!isStaff ? <div className="kpi-card gold"><div className="kpi-label">Total Physical Units</div><div className="kpi-value">{totalPhysicalQuantity}</div><div className="kpi-sub">{totalDamagedQuantity} damaged / quarantined, excluded from sellable</div></div> : (
+                <div className="kpi-card red"><div className="kpi-label">Low Stock Alerts</div><div className="kpi-value">{lowStockProducts.length}</div><div className="kpi-sub">Products needing attention</div></div>
+              )}
+              {!isStaff ? <div className="kpi-card red"><div className="kpi-label">Open Purchase Orders</div><div className="kpi-value">{openPurchaseOrderCount}</div><div className="kpi-sub">Awaiting receipt</div></div> : null}
             </div>
             {inventoryError ? (
               <div className="card" style={{ marginBottom: 16, borderColor: 'var(--red)' }}>
@@ -3481,15 +4311,32 @@ function App() {
               </div>
             ) : null}
             {inventoryMessage ? <p className="inventory-inline-message" role="status">{inventoryMessage}</p> : null}
+            {!isStaff ? <>
             <section className="card mb-4" id="purchase-orders" aria-labelledby="purchase-orders-heading">
-              <div className="card-title" id="purchase-orders-heading">Pending Orders</div>
+              <div className="card-title" id="purchase-orders-heading" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                <span>Pending Orders</span>
+                  <div className="flex gap-2" style={{ alignItems: 'center' }}>
+                    {pendingOrderLines.length > 0 ? (
+                      <button className="btn btn-secondary btn-sm" type="button"
+                        aria-expanded={showAllPendingOrders}
+                        onClick={() => setShowAllPendingOrders((showAll) => !showAll)}>
+                        {showAllPendingOrders ? 'Show less' : `Show all (${pendingOrderLines.length})`}
+                      </button>
+                    ) : null}
+                    {canManageStock ? (
+                      <button className="btn btn-danger btn-sm" type="button"
+                        disabled={Boolean(workflowPending) || cancellablePendingPurchaseOrders.length === 0}
+                        onClick={removeAllPendingPurchaseOrders}>
+                          {workflowPending === 'cancel-all-orders' ? 'Cancelling…' : `Remove all${cancellablePendingPurchaseOrders.length ? ` (${cancellablePendingPurchaseOrders.length})` : ''}`}
+                      </button>
+                    ) : null}
+                  </div>
+              </div>
               <p className="text-xs">Create an order from a product’s Order / damage action. Receive confirmed deliveries here.</p>
+              <p className="text-xs">Cancelling an order closes its unreceived quantities; quantities already received remain in stock.</p>
               {pendingPurchaseOrders.length === 0 ? <p className="text-xs">No pending orders are waiting for delivery.</p> : (
                 <div className="purchase-orders-list">
-                  {pendingPurchaseOrders.flatMap((order) => (
-                    (order.lines || [])
-                      .filter((line) => Number(line.remainingQuantity) > 0)
-                      .map((line) => (
+                  {visiblePendingOrderLines.map(({ order, line }) => (
                         <article className="purchase-order-card" key={`${order.id}-${line.id}`}>
                           <header className="purchase-order-header">
                             <div>
@@ -3501,12 +4348,12 @@ function App() {
                               <span className={`badge ${line.status === 'Received' ? 'badge-success' : ['Partially Received', 'Partially Returned'].includes(line.status) ? 'badge-warning' : line.status === 'Returned' ? 'badge-neutral' : 'badge-info'}`}>
                                 {line.status || (line.receivedQuantity ? 'Partially Received' : 'Requested')}
                               </span>
-                              {canManageStock && order.status === 'Ordered'
-                                && (order.lines || []).every((orderLine) => Number(orderLine.receivedQuantity) === 0) ? (
+                              {canManageStock && order.status !== 'Cancelled'
+                                && (order.lines || []).some((orderLine) => Number(orderLine.remainingQuantity) > 0) ? (
                                   <button className="btn btn-secondary btn-sm" type="button"
                                     disabled={Boolean(workflowPending)}
                                     onClick={() => removePendingPurchaseOrder(order)}>
-                                    {workflowPending === `cancel-order-${order.id}` ? 'Removing…' : 'Remove from orders'}
+                                    {workflowPending === `cancel-order-${order.id}` ? 'Cancelling…' : 'Cancel order'}
                                   </button>
                                 ) : null}
                             </div>
@@ -3537,70 +4384,111 @@ function App() {
                             </div>
                           </div>
                         </article>
-                      ))
                   ))}
                 </div>
               )}
             </section>
             <section className="card mb-4" aria-labelledby="damaged-items-heading">
-              <div className="card-title" id="damaged-items-heading">Damaged Items &amp; Ready for Return</div>
+              <div className="card-title" id="damaged-items-heading" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+                <span>Damaged Items &amp; Ready for Return</span>
+                <div className="flex gap-2" style={{ alignItems: 'center' }}>
+                  {pendingReturnCount > 0 ? (
+                    <button className="btn btn-secondary btn-sm" type="button"
+                      aria-expanded={showAllPendingReturns}
+                      onClick={() => setShowAllPendingReturns((showAll) => !showAll)}>
+                      {showAllPendingReturns ? 'Show less' : `Show all (${pendingReturnCount})`}
+                    </button>
+                  ) : null}
+                  {canManageStock ? (
+                    <button className="btn btn-danger btn-sm" type="button"
+                      title={damagedItemsReadyForReturn.length + purchaseOrderLinesReadyForReturn.length === 0
+                        ? 'There are no pending supplier returns to cancel.'
+                        : 'Cancel all pending supplier returns without changing stock.'}
+                      disabled={Boolean(workflowPending)
+                        || damagedItemsReadyForReturn.length + purchaseOrderLinesReadyForReturn.length === 0}
+                      onClick={cancelAllPendingSupplierReturns}>
+                      {workflowPending === 'cancel-all-returns' ? 'Cancelling…'
+                        : `Cancel all returns${damagedItemsReadyForReturn.length + purchaseOrderLinesReadyForReturn.length
+                          ? ` (${damagedItemsReadyForReturn.length + purchaseOrderLinesReadyForReturn.length})` : ''}`}
+                    </button>
+                  ) : null}
+                </div>
+              </div>
               <p className="text-xs">{totalDamagedQuantity} damaged / quarantined units. Damaged items and received items accepted for return are listed separately here.</p>
-              {damagedItemsReadyForReturn.length === 0 && purchaseOrderLinesReadyForReturn.length === 0 ? <p className="text-xs">No damaged items or supplier returns are waiting for action.</p> : (
+              <p className="text-xs">Cancelling a supplier return keeps damaged units quarantined and received units in stock.</p>
+              {damagedItemsReadyForReturn.length === 0 && purchaseOrderLinesReadyForReturn.length === 0
+                ? <p className="text-xs">No damaged items or supplier returns are waiting for action.</p> : (
                 <div className="damaged-items-list">
-                  {damagedItemsReadyForReturn.map((item) => (
-                    <article className="damaged-item-card" key={item.id}>
-                      <div className="damaged-item-details">
-                        <strong>{item.sku} — {item.productName}</strong>
-                        <span>Damaged {item.quantity} · Returned {item.quantity - item.remainingQuantity} · Ready for return {item.remainingQuantity}</span>
-                        <span>{item.notes || 'No reason provided'} · {new Date(item.createdAt).toLocaleString()}</span>
-                      </div>
-                      {canManageStock ? (
-                        <div className="damaged-item-return">
-                          <label className="form-label" htmlFor={`damaged-return-quantity-${item.id}`}>Return quantity</label>
-                          <input id={`damaged-return-quantity-${item.id}`} className="form-input"
-                            aria-label={`Return quantity for damaged ${item.sku}`} type="number" min="1"
-                            max={item.remainingQuantity} step="1" inputMode="numeric"
-                            value={supplierReturnQuantities[item.id] || ''}
-                            onChange={(event) => setSupplierReturnQuantities((current) => ({ ...current, [item.id]: event.target.value }))} />
-                          <button className="btn btn-danger btn-sm" type="button" disabled={Boolean(workflowPending)}
-                            onClick={() => returnDamagedItemToSupplier(item)}>
-                            {workflowPending === `supplier-return-${item.id}` ? 'Saving…' : 'Mark as returned'}
-                          </button>
-                          <button className="btn btn-secondary btn-sm remove-damaged-item" type="button" disabled={Boolean(workflowPending)}
-                            onClick={() => removeDamagedItemFromList(item)}>
-                            {workflowPending === `remove-damaged-${item.id}` ? 'Removing…' : 'Remove from list'}
-                          </button>
+                  {visibleDamagedItems.map((item) => {
+                    const returnable = Number(item.remainingQuantity) - Number(item.returnCancelledQuantity || 0);
+                    return (
+                      <article className="damaged-item-card" key={item.id}>
+                        <div className="damaged-item-details">
+                          <strong>{item.sku} — {item.productName}</strong>
+                          <span>Damaged {item.quantity} · Returned {item.quantity - item.remainingQuantity} · Ready for return {returnable}</span>
+                          <span>{item.notes || 'No reason provided'} · {new Date(item.createdAt).toLocaleString()}</span>
                         </div>
-                      ) : null}
-                    </article>
-                  ))}
-                  {purchaseOrderLinesReadyForReturn.map(({ order, line }) => (
-                    <article className="damaged-item-card" key={`purchase-order-return-${order.id}-${line.id}`}>
-                      <div className="damaged-item-details">
-                        <strong>{line.sku} — {line.productName}</strong>
-                        <span>Received {line.receivedQuantity} · Returned {line.returnedQuantity || 0} · Ready for return {Number(line.receivedQuantity) - Number(line.returnedQuantity || 0)}</span>
-                        <span>{order.reference || `PO #${order.id}`} · {order.supplier || 'Supplier not specified'}</span>
-                      </div>
-                      {canManageStock ? (
-                        <div className="damaged-item-return">
-                          <label className="form-label" htmlFor={`po-return-quantity-${line.id}`}>Return quantity</label>
-                          <input id={`po-return-quantity-${line.id}`} className="form-input"
-                            aria-label={`Supplier return quantity for ${line.sku}`} type="number" min="1"
-                            max={Number(line.receivedQuantity) - Number(line.returnedQuantity || 0)}
-                            step="1" inputMode="numeric"
-                            value={purchaseOrderReturnQuantities[line.id] || ''}
-                            onChange={(event) => setPurchaseOrderReturnQuantities((current) => ({ ...current, [line.id]: event.target.value }))} />
-                          <button className="btn btn-danger btn-sm" type="button" disabled={Boolean(workflowPending)}
-                            onClick={() => returnPurchaseOrderItem(order, line)}>
-                            {workflowPending === `purchase-order-return-${line.id}` ? 'Saving…' : 'Mark as returned'}
-                          </button>
+                        {canManageStock ? (
+                          <div className="damaged-item-return">
+                            {returnable > 0 ? (
+                              <>
+                                <label className="form-label" htmlFor={`damaged-return-quantity-${item.id}`}>Return quantity</label>
+                                <input id={`damaged-return-quantity-${item.id}`} className="form-input"
+                                  aria-label={`Return quantity for damaged ${item.sku}`} type="number" min="1"
+                                  max={returnable} step="1" inputMode="numeric"
+                                  value={supplierReturnQuantities[item.id] || ''}
+                                  onChange={(event) => setSupplierReturnQuantities((current) => ({ ...current, [item.id]: event.target.value }))} />
+                                <button className="btn btn-danger btn-sm" type="button" disabled={Boolean(workflowPending)}
+                                  onClick={() => returnDamagedItemToSupplier(item)}>
+                                  {workflowPending === `supplier-return-${item.id}` ? 'Saving…' : 'Mark as returned'}
+                                </button>
+                                <button className="btn btn-secondary btn-sm" type="button" disabled={Boolean(workflowPending)}
+                                  onClick={() => cancelDamagedItemSupplierReturn(item)}>
+                                  {workflowPending === `cancel-damaged-return-${item.id}` ? 'Cancelling…' : 'Cancel return'}
+                                </button>
+                              </>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </article>
+                    );
+                  })}
+                  {visiblePurchaseOrderLinesReadyForReturn.map(({ order, line }) => {
+                    const returnable = Number(line.receivedQuantity) - Number(line.returnedQuantity || 0)
+                      - Number(line.returnCancelledQuantity || 0);
+                    return (
+                      <article className="damaged-item-card" key={`purchase-order-return-${order.id}-${line.id}`}>
+                        <div className="damaged-item-details">
+                          <strong>{line.sku} — {line.productName}</strong>
+                          <span>Received {line.receivedQuantity} · Returned {line.returnedQuantity || 0} · Ready for return {returnable}</span>
+                          <span>{order.reference || `PO #${order.id}`} · {order.supplier || 'Supplier not specified'}</span>
                         </div>
-                      ) : null}
-                    </article>
-                  ))}
+                        {canManageStock ? (
+                          <div className="damaged-item-return">
+                            <label className="form-label" htmlFor={`po-return-quantity-${line.id}`}>Return quantity</label>
+                            <input id={`po-return-quantity-${line.id}`} className="form-input"
+                              aria-label={`Supplier return quantity for ${line.sku}`} type="number" min="1"
+                              max={returnable}
+                              step="1" inputMode="numeric"
+                              value={purchaseOrderReturnQuantities[line.id] || ''}
+                              onChange={(event) => setPurchaseOrderReturnQuantities((current) => ({ ...current, [line.id]: event.target.value }))} />
+                            <button className="btn btn-danger btn-sm" type="button" disabled={Boolean(workflowPending)}
+                              onClick={() => returnPurchaseOrderItem(order, line)}>
+                              {workflowPending === `purchase-order-return-${line.id}` ? 'Saving…' : 'Mark as returned'}
+                            </button>
+                            <button className="btn btn-secondary btn-sm" type="button" disabled={Boolean(workflowPending)}
+                              onClick={() => cancelPurchaseOrderSupplierReturn(order, line)}>
+                              {workflowPending === `cancel-po-return-${order.id}-${line.id}` ? 'Cancelling…' : 'Cancel return'}
+                            </button>
+                          </div>
+                        ) : null}
+                      </article>
+                    );
+                  })}
                 </div>
               )}
             </section>
+            </> : null}
             <section className="card mb-4" aria-labelledby="inventory-products-heading">
               <div className="flex items-center justify-between mb-4">
                 <div>
@@ -3665,7 +4553,11 @@ function App() {
                   <thead><tr><th>SKU</th><th>Product name</th><th>Category</th><th>On hand / sellable</th><th>On order</th><th>Damaged</th><th>Actions</th></tr></thead>
                   <tbody>
                     {filteredInventoryProducts.map((product) => (
-                      <tr key={product.id}>
+                      <tr
+                        key={product.id}
+                        id={`inventory-product-${product.id}`}
+                        className={Number(inventoryFocusProductId) === Number(product.id) ? 'inventory-product-focused' : ''}
+                      >
                         <td className="text-xs">{product.sku}</td>
                         <td className="name">{product.name}</td>
                         <td>{product.category || 'Missing category'}</td>
@@ -3691,6 +4583,41 @@ function App() {
                   </tbody>
                 </table>
               </div>
+              {isSuperAdmin ? (
+                <section className="data-reset-panel" aria-labelledby="inventory-reset-title">
+                  <div>
+                    <div className="card-title" id="inventory-reset-title">Inventory data reset</div>
+                    <p className="text-xs">Permanently remove all products, stock, and inventory workflow records. Transaction history will be retained.</p>
+                  </div>
+                  {!inventoryResetOpen ? (
+                    <button className="btn btn-danger btn-sm" type="button" onClick={() => {
+                      setInventoryResetError('');
+                      setInventoryResetMessage('');
+                      setInventoryResetOpen(true);
+                    }}>Delete all inventory</button>
+                  ) : (
+                    <form className="data-reset-form" onSubmit={submitInventoryReset}>
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="inventory-reset-password">Super Admin password</label>
+                        <input id="inventory-reset-password" className="form-input" type="password" autoComplete="current-password"
+                          required value={inventoryResetPassword} onChange={(event) => setInventoryResetPassword(event.target.value)} />
+                      </div>
+                      <div className="flex gap-2">
+                        <button className="btn btn-danger btn-sm" type="submit" disabled={inventoryResetSaving || Boolean(workflowPending)}>
+                          {inventoryResetSaving ? 'Deleting…' : 'Confirm delete all inventory'}
+                        </button>
+                        <button className="btn btn-secondary btn-sm" type="button" disabled={inventoryResetSaving} onClick={() => {
+                          setInventoryResetOpen(false);
+                          setInventoryResetPassword('');
+                          setInventoryResetError('');
+                        }}>Cancel</button>
+                      </div>
+                    </form>
+                  )}
+                  {inventoryResetError ? <div className="workflow-error" role="alert">{inventoryResetError}</div> : null}
+                  {inventoryResetMessage ? <div className="workflow-success" role="status">{inventoryResetMessage}</div> : null}
+                </section>
+              ) : null}
             </section>
             {editingInventoryItem ? (
               <div className="modal-overlay" onClick={() => workflowPending ? null : setEditingInventoryItem(null)}>
@@ -3776,22 +4703,70 @@ function App() {
                     <button className="modal-close" onClick={() => setStockHistoryProduct(null)} aria-label="Close movement history">×</button>
                   </div>
                   <div className="modal-body">
-                    <table className="data-table">
-                      <thead><tr><th>Date</th><th>SKU / product snapshot</th><th>Type</th><th>Qty</th><th>Sellable before / after</th><th>Damaged before / after</th><th>User ID</th><th>Notes / reference</th></tr></thead>
-                      <tbody>{stockHistory.map((move) => (
-                        <tr key={move.id}>
-                          <td>{new Date(move.createdAt || move.created_at).toLocaleString()}</td>
-                          <td>{move.skuSnapshot || move.sku_snapshot || 'Snapshot unavailable'}<br />{move.productNameSnapshot || move.product_name_snapshot || 'Legacy movement without a product snapshot'}</td>
-                          <td>{move.movementType || move.movement_type}</td>
-                          <td>{move.quantity}</td>
-                          <td>{move.quantityBefore ?? move.quantity_before} / {move.quantityAfter ?? move.quantity_after}</td>
-                          <td>{move.damagedQuantityBefore ?? move.damaged_quantity_before ?? '—'} / {move.damagedQuantityAfter ?? move.damaged_quantity_after ?? '—'}</td>
-                          <td>{move.userId ?? move.user_id ?? '—'}</td>
-                          <td>{move.notes || '—'}</td>
-                        </tr>
-                      ))}</tbody>
-                    </table>
-                    {stockHistory.length === 0 ? <p>No stock movements are recorded for this product.</p> : null}
+                    {stockHistoryError ? (
+                      <div className="workflow-error" role="alert">{stockHistoryError}</div>
+                    ) : stockHistoryLoading ? (
+                      <p className="stock-history-empty" role="status">Loading stock movement history…</p>
+                    ) : stockHistory.length === 0 ? (
+                      <p className="stock-history-empty">No stock movements are recorded for this product.</p>
+                    ) : (
+                      <div className="stock-history-list">
+                      {stockHistory.map((move) => {
+                        const userId = move.userId ?? move.user_id;
+                        const movementType = move.movementType || move.movement_type || 'Movement';
+                        return (
+                          <article className="stock-history-entry" key={move.id}>
+                            <header className="stock-history-entry-header">
+                              <div>
+                                <strong>{move.skuSnapshot || move.sku_snapshot || 'SKU unavailable'}</strong>
+                                <span>{move.productNameSnapshot || move.product_name_snapshot || 'Legacy movement without a product snapshot'}</span>
+                              </div>
+                              <span className="badge badge-neutral">{movementType.replace(/_/g, ' ')}</span>
+                            </header>
+                            <div className="stock-history-details">
+                              <div>
+                                <span>Date</span>
+                                <strong>{new Date(move.createdAt || move.created_at).toLocaleString()}</strong>
+                              </div>
+                              <div>
+                                <span>Quantity changed</span>
+                                <strong>{move.quantity ?? '—'}</strong>
+                              </div>
+                              <div>
+                                <span>Sellable stock</span>
+                                <strong>{move.quantityBefore ?? move.quantity_before ?? '—'} → {move.quantityAfter ?? move.quantity_after ?? '—'}</strong>
+                              </div>
+                              <div>
+                                <span>Damaged stock</span>
+                                <strong>
+                                  {move.damagedQuantityBefore ?? move.damaged_quantity_before ?? '—'}
+                                  {' → '}
+                                  {move.damagedQuantityAfter ?? move.damaged_quantity_after ?? '—'}
+                                </strong>
+                              </div>
+                              <div className="stock-history-actor">
+                                <span>Account</span>
+                                <strong>
+                                  {move.userDisplayName || move.user_display_name
+                                    || (userId == null ? 'Account not recorded' : `Unknown account (ID ${userId})`)}
+                                </strong>
+                                {move.userUsername || move.user_username ? (
+                                  <small>
+                                    @{move.userUsername || move.user_username}
+                                    {move.userRole || move.user_role ? ` · ${move.userRole || move.user_role}` : ''}
+                                  </small>
+                                ) : null}
+                              </div>
+                              <div className="stock-history-notes">
+                                <span>Notes / reference</span>
+                                <strong>{move.notes || '—'}</strong>
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      })}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -3845,12 +4820,14 @@ function App() {
               <div className="page-subtitle">Manage system users and roles</div>
             </div>
             <div className="top-actions">
-              <div className="search-bar">User management for Admins only</div>
-              <button className="btn btn-primary btn-sm" onClick={() => { setShowUserForm((open) => !open); setEditingUser(null); setUserForm({ username: '', password: '', displayName: '', role: 'STAFF' }); }}>
-                {showUserForm ? 'Cancel' : '+ Add User'}
-              </button>
+              <div className="search-bar">Accounts are created only by the Super Admin</div>
+              {isSuperAdmin ? (
+                <button className="btn btn-primary btn-sm" disabled={userFormSaving} onClick={() => { setShowUserForm((open) => !open); setEditingUser(null); setUserForm({ username: '', password: '', displayName: '', role: 'STAFF' }); setUserPasswordConfirm(''); }}>
+                  {showUserForm ? 'Cancel' : '+ Add User'}
+                </button>
+              ) : null}
             </div>
-            {userError ? (
+            {userError && !editingUser ? (
               <div className="card" style={{ marginBottom: 16, borderColor: 'var(--red)' }}>
                 <div style={{ padding: 14, color: 'var(--red)', fontSize: 13 }}>Error: {userError}</div>
               </div>
@@ -3860,31 +4837,48 @@ function App() {
                 <div style={{ padding: 14, color: 'var(--green)', fontSize: 13 }}>{userMessage}</div>
               </div>
             ) : null}
-            {showUserForm ? (
+            {showUserForm && !editingUser && isSuperAdmin ? (
               <div className="card mb-4">
-                <div className="card-title">{editingUser ? 'Edit User' : 'Add User'}</div>
-                <form className="grid-2" onSubmit={handleUserSubmit}>
+                <div className="card-title">Add User</div>
+                <form className="grid-2" onSubmit={handleUserSubmit} aria-busy={userFormSaving}>
                   <div className="form-group">
                     <label className="form-label">Username</label>
-                    <input className="form-input" value={userForm.username} onChange={(e) => handleUserFormChange('username', e.target.value)} placeholder="username" />
+                    <input className="form-input" required value={userForm.username} onChange={(e) => handleUserFormChange('username', e.target.value)} placeholder="username" disabled={userFormSaving} />
                   </div>
                   <div className="form-group">
                     <label className="form-label">Password</label>
-                    <input className="form-input" type="password" value={userForm.password} onChange={(e) => handleUserFormChange('password', e.target.value)} placeholder={editingUser ? 'Leave blank to keep password' : 'password'} />
+                    <input className="form-input" type="password" required minLength={12} value={userForm.password} onChange={(e) => handleUserFormChange('password', e.target.value)} placeholder="At least 12 characters" disabled={userFormSaving} />
+                    <div className="form-hint">Use at least 12 characters.</div>
                   </div>
                   <div className="form-group">
                     <label className="form-label">Display Name</label>
-                    <input className="form-input" value={userForm.displayName} onChange={(e) => handleUserFormChange('displayName', e.target.value)} placeholder="Full name" />
+                    <input className="form-input" required value={userForm.displayName} onChange={(e) => handleUserFormChange('displayName', e.target.value)} placeholder="Full name" disabled={userFormSaving} />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Confirm Password</label>
+                    <input
+                      className="form-input"
+                      type="password"
+                      required
+                      value={userPasswordConfirm}
+                      onChange={(e) => setUserPasswordConfirm(e.target.value)}
+                      placeholder="Re-enter password"
+                      disabled={userFormSaving}
+                    />
                   </div>
                   <div className="form-group">
                     <label className="form-label">Role</label>
-                    <select className="form-select" value={userForm.role} onChange={(e) => handleUserFormChange('role', e.target.value)}>
+                    <select className="form-select" value={userForm.role} onChange={(e) => handleUserFormChange('role', e.target.value)} disabled={userFormSaving}>
                       <option value="STAFF">Staff</option>
+                      <option value="CASHIER">Cashier</option>
                       <option value="ADMIN">Admin</option>
                     </select>
                   </div>
                   <div className="form-group" style={{ alignSelf: 'flex-end' }}>
-                    <button className="btn btn-primary" style={{ width: '100%' }}>{editingUser ? 'Save Changes' : 'Create User'}</button>
+                    <button className="btn btn-primary" type="submit" style={{ width: '100%' }} disabled={userFormSaving}>
+                      {userFormSaving ? 'Saving account…' : 'Create Account'}
+                    </button>
+                    {userFormSaving ? <div className="form-hint" role="status" aria-live="polite">Please wait while the account is being saved.</div> : null}
                   </div>
                 </form>
               </div>
@@ -3899,14 +4893,136 @@ function App() {
                       <td className="text-xs">{user.username}</td>
                       <td><span className="badge badge-info">{formatUserRole(user.role)}</span></td>
                       <td>
-                        <button className="btn btn-secondary btn-sm" onClick={() => handleEditUser(user)} style={{ marginRight: 8 }}>Edit</button>
-                        <button className="btn btn-danger btn-sm" onClick={() => handleDeleteUser(user.id)}>Delete</button>
+                        {user.role !== 'SUPER_ADMIN' ? <>
+                          <button className="btn btn-secondary btn-sm" onClick={() => handleEditUser(user)} style={{ marginRight: 8 }}>Edit</button>
+                          {user.id !== loggedInUser?.id && (isSuperAdmin || user.role !== 'STAFF') ? (
+                            <button className="btn btn-danger btn-sm" onClick={() => handleDeleteUser(user.id)}>Delete</button>
+                          ) : user.role === 'STAFF' && !isSuperAdmin ? (
+                            <span className="text-xs">Only super admin can delete staff</span>
+                          ) : null}
+                        </> : <span className="text-xs">Protected owner account</span>}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+          </div>
+
+          <div className={`page${currentPage === 'audit' ? ' active' : ''}`}>
+            <div className="page-header">
+              <div className="page-title">Audit Logs</div>
+              <div className="page-subtitle">Review recorded activity performed by users across the system.</div>
+            </div>
+            <section className="card audit-logs-card" aria-label="Audit logs">
+              <div className="audit-logs-header">
+                <div>
+                  <div className="card-title">System Activity</div>
+                  <p className="text-xs">Track staff requests, purchase orders, account changes, and inventory activity.</p>
+                </div>
+                <button className="btn btn-secondary btn-sm" type="button" onClick={loadAuditLogs}
+                  disabled={auditLogsLoading}>
+                  {auditLogsLoading ? 'Refreshing…' : 'Refresh'}
+                </button>
+              </div>
+              <div className="audit-logs-filters">
+                <div className="form-group">
+                  <label className="form-label" htmlFor="audit-date-filter">Date</label>
+                  <select id="audit-date-filter" className="form-select" value={auditDateFilter}
+                    onChange={(event) => { setAuditDateFilter(event.target.value); setAuditPage(1); }}>
+                    <option value="all">Any date</option>
+                    <option value="today">Today</option>
+                    <option value="7days">Last 7 days</option>
+                    <option value="30days">Last 30 days</option>
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="audit-role-filter">User role</label>
+                  <select id="audit-role-filter" className="form-select" value={auditRoleFilter}
+                    onChange={(event) => { setAuditRoleFilter(event.target.value); setAuditPage(1); }}>
+                    <option value="all">All roles</option>
+                    <option value="SUPER_ADMIN">Super Admin</option>
+                    <option value="ADMIN">Admin</option>
+                    <option value="CASHIER">Cashier</option>
+                    <option value="STAFF">Staff</option>
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="audit-sort-order">Sort by date</label>
+                  <select id="audit-sort-order" className="form-select" value={auditSortOrder}
+                    onChange={(event) => { setAuditSortOrder(event.target.value); setAuditPage(1); }}>
+                    <option value="newest">Newest first</option>
+                    <option value="oldest">Oldest first</option>
+                  </select>
+                </div>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="audit-page-size">Events per page</label>
+                  <select id="audit-page-size" className="form-select" value={auditPageSize}
+                    onChange={(event) => { setAuditPageSize(Number(event.target.value)); setAuditPage(1); }}>
+                    <option value={25}>25</option>
+                    <option value={50}>50</option>
+                    <option value={100}>100</option>
+                  </select>
+                </div>
+              </div>
+              <div className="audit-logs-summary">
+                <span>
+                  {auditLogsSorted.length === 0
+                    ? `Showing 0 of ${auditLogs.length} events`
+                    : `Showing ${(visibleAuditPage - 1) * auditPageSize + 1}–${Math.min(visibleAuditPage * auditPageSize, auditLogsSorted.length)} of ${auditLogsSorted.length} matching events (${auditLogs.length} total)`}
+                </span>
+              </div>
+              {auditLogsError ? (
+                <div className="workflow-error" role="alert">{auditLogsError}</div>
+              ) : auditLogsLoading && auditLogs.length === 0 ? (
+                <div className="audit-logs-empty" role="status">Loading audit logs…</div>
+              ) : auditLogs.length === 0 ? (
+                <div className="audit-logs-empty">No audit log entries found.</div>
+              ) : auditLogsFiltered.length === 0 ? (
+                <div className="audit-logs-empty">No activity matches these filters.</div>
+              ) : (
+                <div className="audit-logs-table-wrap">
+                  <table className="data-table audit-logs-table">
+                    <thead>
+                      <tr><th>Date and time</th><th>User</th><th>Role</th><th>Activity</th><th>Type</th></tr>
+                    </thead>
+                    <tbody>
+                      {auditLogsPage.map((log) => (
+                        <tr key={log.id}>
+                          <td data-label="Date and time">{new Date(log.timestamp).toLocaleString()}</td>
+                          <td data-label="User">
+                            <div className="name">{log.displayName}</div>
+                            <div className="text-xs">@{log.username}</div>
+                          </td>
+                          <td data-label="Role"><span className="badge badge-info">{formatUserRole(log.role)}</span></td>
+                          <td className="audit-logs-description" data-label="Activity">{log.description}</td>
+                          <td data-label="Type">
+                            <span className="audit-logs-type">
+                              {String(log.type || 'Activity').replace(/_/g, ' ')}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {!auditLogsError && auditLogsSorted.length > 0 ? (
+                <nav className="audit-logs-pagination" aria-label="Audit log pages">
+                  <button className="btn btn-secondary btn-sm" type="button"
+                    onClick={() => setAuditPage((page) => Math.max(1, page - 1))}
+                    disabled={visibleAuditPage === 1}>
+                    Previous
+                  </button>
+                  <span aria-live="polite">Page {visibleAuditPage} of {auditPageCount}</span>
+                  <button className="btn btn-secondary btn-sm" type="button"
+                    onClick={() => setAuditPage((page) => Math.min(auditPageCount, page + 1))}
+                    disabled={visibleAuditPage === auditPageCount}>
+                    Next
+                  </button>
+                </nav>
+              ) : null}
+            </section>
           </div>
 
           <div className={`page${currentPage === 'forecast' ? ' active' : ''}`}>
@@ -3920,7 +5036,7 @@ function App() {
             </div>
           </div>
 
-          <div className={`page${currentPage === 'architecture' ? ' active' : ''}`}>
+          <div className={`page architecture-page${currentPage === 'architecture' ? ' active' : ''}`}>
             <div className="page-header">
               <div className="page-title">System Design</div>
               <div className="page-subtitle">Design of Software, Systems, Product and/or Processes — Chapter 3</div>
@@ -4308,31 +5424,17 @@ function App() {
                 <div className="profile-row"><span className="profile-label">Payment</span><span>{selectedTransaction.payment || 'N/A'}</span></div>
                 <div className="profile-row"><span className="profile-label">Item Status</span><span className={`badge ${selectedTransaction.itemBadge}`}>{selectedTransaction.itemStatus || 'N/A'}</span></div>
                 <div className="profile-row"><span className="profile-label">Payment Status</span><span className={`badge ${selectedTransaction.paymentBadge}`}>{selectedTransaction.paymentStatus || 'N/A'}</span></div>
-                {!['ACCESSORIES', 'SUNGLASSES'].includes(String(selectedTransaction.itemType || '').toUpperCase()) ? (
+                {!['ACCESSORIES', 'SUNGLASSES', 'KIDS', 'CONTACT LENSES'].includes(String(selectedTransaction.itemType || '').toUpperCase()) ? (
                   <div className="profile-row"><span className="profile-label">RX BY</span><span>{selectedTransaction.rxBy || 'N/A'}</span></div>
                 ) : null}
               </div>
               {transactionError ? <div role="alert" style={{ color: 'var(--red)', marginTop: 12 }}>{transactionError}</div> : null}
               {returnMessage ? <div role="status" style={{ color: 'var(--green)', marginTop: 12 }}>{returnMessage}</div> : null}
-              {selectedTransaction.smsConsent && selectedTransaction.customerId ? (
-                <div style={{ marginTop: 16 }}>
-                  <button
-                    className="btn btn-secondary"
-                    type="button"
-                    onClick={() => {
-                      setShowTransactionModal(false);
-                      openReceiptSmsResend(selectedTransaction);
-                    }}
-                  >
-                    Resend Receipt SMS
-                  </button>
-                </div>
-              ) : null}
               {transactionDetailLines.length > 0 ? (
                 <div style={{ marginTop: 20 }}>
                   <h4>Structured Sale Lines</h4>
                   <table className="data-table">
-                    <thead><tr><th>Product</th><th>Qty</th><th>Returned</th><th>Unit Price</th><th>Line Total</th><th>Action</th></tr></thead>
+                    <thead><tr><th>Product</th><th>Qty</th><th>Returned</th><th>Unit Price</th><th>Line Total</th>{!isCashier ? <th>Action</th> : null}</tr></thead>
                     <tbody>{transactionDetailLines.map((line) => {
                       const returned = Number(line.quantityReturned ?? line.quantity_returned ?? 0);
                       const remaining = Number(line.quantity) - returned;
@@ -4343,120 +5445,52 @@ function App() {
                           <td>{returned}</td>
                           <td>{formatCurrency(line.unitPrice ?? line.unit_price)}</td>
                           <td>{formatCurrency(line.lineTotal ?? line.line_total)}</td>
-                          <td>{remaining > 0 && (line.inventoryProductId ?? line.inventory_product_id) ? (
+                          {!isCashier ? <td>{remaining > 0 && (line.inventoryProductId ?? line.inventory_product_id) ? (
                             <button className="btn btn-secondary btn-sm" onClick={() => openReturnForLine(line)}>Return</button>
                           ) : '—'}</td>
+                            : null}
                         </tr>
                       );
                     })}</tbody>
                   </table>
                 </div>
               ) : null}
-              <div className="flex gap-2" style={{ justifyContent: 'flex-end', marginTop: 20 }}>
-                {transactionDetailLines.length > 0 && !['Voided', 'Cancelled'].includes(String(selectedTransaction.itemStatus).trim()) ? (
+              {!isCashier ? <div className="flex gap-2" style={{ justifyContent: 'flex-end', marginTop: 20 }}>
+                {transactionDetailLines.length > 0 && ['Processing', 'Ready'].includes(String(selectedTransaction.itemStatus).trim()) ? (
                   <button
                     className="btn btn-danger"
                     onClick={() => setPendingStatusConfirmation({
                       txnId: selectedTransaction.id,
-                      itemStatus: ['Processing', 'Ready'].includes(selectedTransaction.itemStatus) ? 'Cancelled' : 'Voided'
+                      itemStatus: 'Cancelled'
                     })}
                   >
-                    {['Processing', 'Ready'].includes(selectedTransaction.itemStatus) ? 'Cancel Transaction and Refund' : 'Void Sale and Restore Stock'}
+                    Cancel Transaction and Refund
                   </button>
                 ) : null}
-              </div>
+              </div> : null}
+              <section className="transaction-creator" aria-label="Transaction account">
+                <h4>Transaction account</h4>
+                {selectedTransaction.createdByDisplayName || selectedTransaction.createdByUsername ? (
+                  <>
+                    <strong>{selectedTransaction.createdByDisplayName || selectedTransaction.createdByUsername}</strong>
+                    {selectedTransaction.createdByUsername ? (
+                      <span>@{selectedTransaction.createdByUsername}</span>
+                    ) : null}
+                  </>
+                ) : (
+                  <span>Account details were not recorded for this transaction.</span>
+                )}
+              </section>
             </div>
           </div>
         </div>
       )}
 
-      {receiptSmsResend ? (
-        <div
-          className="modal-overlay"
-          onClick={() => {
-            setReceiptSmsResend(null);
-            setReceiptSmsResendConfirmed(false);
-            setShowTransactionModal(true);
-          }}
-        >
-          <div className="modal-content customer-modal" onClick={(event) => event.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Resend Receipt SMS</h3>
-              <button
-                className="modal-close"
-                type="button"
-                onClick={() => {
-                  setReceiptSmsResend(null);
-                  setReceiptSmsResendConfirmed(false);
-                  setShowTransactionModal(true);
-                }}
-                aria-label="Close receipt SMS resend"
-              >
-                ×
-              </button>
-            </div>
-            <form className="modal-body" onSubmit={submitReceiptSmsResend}>
-              <p>Transaction {receiptSmsResend.txnId}</p>
-              <div className="form-group">
-                <label className="form-label" htmlFor="receipt-sms-resend-number">Customer mobile number</label>
-                <input
-                  id="receipt-sms-resend-number"
-                  className="form-input"
-                  type="tel"
-                  autoComplete="tel"
-                  required
-                  value={receiptSmsResend.recipientNumber}
-                  onChange={(event) => setReceiptSmsResend((current) => ({
-                    ...current,
-                    recipientNumber: event.target.value
-                  }))}
-                />
-              </div>
-              <p role="alert" style={{ color: 'var(--red)', fontSize: 13 }}>
-                If IPROG already accepted the earlier message, resending may deliver a duplicate and use more SMS credits.
-              </p>
-              <label className="form-label" style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
-                <input
-                  type="checkbox"
-                  checked={receiptSmsResendConfirmed}
-                  onChange={(event) => setReceiptSmsResendConfirmed(event.target.checked)}
-                />
-                I confirmed this is the customer’s correct number and they agreed to receive this message.
-              </label>
-              {receiptSmsResendError ? (
-                <div role="alert" style={{ color: 'var(--red)', marginTop: 12 }}>{receiptSmsResendError}</div>
-              ) : null}
-              <div className="flex gap-2" style={{ justifyContent: 'flex-end', marginTop: 20 }}>
-                <button
-                  className="btn btn-secondary"
-                  type="button"
-                  disabled={receiptSmsResendBusy}
-                  onClick={() => {
-                    setReceiptSmsResend(null);
-                    setReceiptSmsResendConfirmed(false);
-                    setShowTransactionModal(true);
-                  }}
-                >
-                  Cancel
-                </button>
-                <button
-                  className="btn btn-primary"
-                  type="submit"
-                  disabled={!receiptSmsResendConfirmed || !receiptSmsResend.recipientNumber.trim() || receiptSmsResendBusy}
-                >
-                  {receiptSmsResendBusy ? 'Sending…' : 'Send Receipt SMS Again'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
-
       {returningTransactionLine ? (
         <div className="modal-overlay" onClick={() => setReturningTransactionLine(null)}>
           <div className="modal-content customer-modal" onClick={(event) => event.stopPropagation()}>
             <div className="modal-header">
-              <h3>Process Return</h3>
+              <h3>Return/Backjob</h3>
               <button className="modal-close" onClick={() => setReturningTransactionLine(null)} aria-label="Close return form">×</button>
             </div>
             <form className="modal-body" onSubmit={submitTransactionReturn}>
@@ -4476,7 +5510,7 @@ function App() {
               {returnError ? <div role="alert" style={{ color: 'var(--red)', marginBottom: 12 }}>{returnError}</div> : null}
               <div className="flex gap-2" style={{ justifyContent: 'flex-end' }}>
                 <button type="button" className="btn btn-secondary" onClick={() => setReturningTransactionLine(null)}>Cancel</button>
-                <button type="submit" className="btn btn-primary">Record Return and Refund</button>
+                <button type="submit" className="btn btn-primary">Return/Backjob</button>
               </div>
             </form>
           </div>
@@ -4536,6 +5570,9 @@ function App() {
                 <div className="prescription-values">
                   <div><span className="profile-label">OD (Right)</span><strong>{selectedCustomer.prescriptionOd || selectedCustomer.prescription_od || 'Not recorded'}</strong></div>
                   <div><span className="profile-label">OS (Left)</span><strong>{selectedCustomer.prescriptionOs || selectedCustomer.prescription_os || 'Not recorded'}</strong></div>
+                  <div><span className="profile-label">OS Astigmatism</span><strong>{selectedCustomer.prescriptionOsAstigmatism || selectedCustomer.prescription_os_astigmatism || 'Not recorded'}</strong></div>
+                  <div><span className="profile-label">OD Astigmatism</span><strong>{selectedCustomer.prescriptionOdAstigmatism || selectedCustomer.prescription_od_astigmatism || 'Not recorded'}</strong></div>
+                  <div><span className="profile-label">Reading Power</span><strong>{selectedCustomer.readingPower || selectedCustomer.reading_power || 'Not recorded'}</strong></div>
                   <div><span className="profile-label">PD</span><strong>{selectedCustomer.pd || 'Not recorded'}</strong></div>
                   <div><span className="profile-label">RX BY</span><strong>{selectedCustomer.rxBy || selectedCustomer.rx_by || 'Not recorded'}</strong></div>
                 </div>
@@ -4550,6 +5587,8 @@ function App() {
                     <article className="prescription-history-entry" key={entry.id}>
                       <strong>{entry.updatedAt ? new Date(entry.updatedAt).toLocaleString() : 'Date unavailable'}</strong>
                       <span>OD {entry.previousOd || '—'} → {entry.updatedOd || '—'} · OS {entry.previousOs || '—'} → {entry.updatedOs || '—'}</span>
+                      <span>OS astigmatism {entry.previousOsAstigmatism || '—'} → {entry.updatedOsAstigmatism || '—'} · OD astigmatism {entry.previousOdAstigmatism || '—'} → {entry.updatedOdAstigmatism || '—'}</span>
+                      <span>Reading power {entry.previousReadingPower || '—'} → {entry.updatedReadingPower || '—'}</span>
                       <span>PD {entry.previousPd || '—'} → {entry.updatedPd || '—'} · RX BY {entry.previousRxBy || '—'} → {entry.updatedRxBy || '—'}</span>
                     </article>
                   ))}
@@ -4561,30 +5600,41 @@ function App() {
                 {customerPurchaseHistoryError ? <div className="workflow-error" role="alert">{customerPurchaseHistoryError}</div> : null}
                 {customerPurchaseHistory.length ? (
                   <div className="customer-purchase-list">
-                    {customerPurchaseHistory.map((transaction) => {
+                    {customerPurchaseHistory.map((transaction, transactionIndex) => {
                       const transactionId = transaction.txnId || transaction.tx_id;
                       const lines = transaction.lines || [];
                       const total = Math.max(0, Number(transaction.amount || 0)
                         - Number(transaction.returnedAmount ?? transaction.returned_amount ?? 0));
                       return (
-                        <div className="customer-purchase-entry" key={transactionId}>
-                          <div>
-                            <strong>{transactionId || 'Transaction'}</strong>
-                            <span>{transaction.txDate || transaction.tx_date || 'Date unavailable'}</span>
-                            <span>{transaction.historical ? 'Historical record · excluded from live totals'
-                              : `${transaction.itemStatus || transaction.item_status || 'Processing'} · ${transaction.status || 'Payment status unavailable'}`}</span>
+                        <article className="customer-purchase-entry" key={`${transactionId || 'transaction'}-${transactionIndex}`}>
+                          <header className="customer-purchase-header">
+                            <div>
+                              <strong>{transactionId || 'Transaction'}</strong>
+                              <span>{transaction.txDate || transaction.tx_date || 'Date unavailable'}</span>
+                              <span>{transaction.historical ? 'Historical record · excluded from live totals'
+                                : `${transaction.itemStatus || transaction.item_status || 'Processing'} · ${transaction.status || 'Payment status unavailable'}`}</span>
+                            </div>
+                            <strong>{formatCurrency(total)}</strong>
+                          </header>
+                          <div className="customer-purchase-lines">
+                            {lines.length ? lines.map((line, lineIndex) => {
+                              const itemType = line.itemType || line.item_type;
+                              const details = [itemType, line.sku ? `SKU ${line.sku}` : null]
+                                .filter(Boolean).join(' · ');
+                              return (
+                                <div className="customer-purchase-line" key={line.id || `${transactionId}-${lineIndex}`}>
+                                  <strong>{line.itemName || line.item_name || 'Item'}</strong>
+                                  <span>
+                                    {details ? `${details} · ` : ''}
+                                    Qty {line.quantity} · {formatCurrency(line.unitPrice ?? line.unit_price)} each · {formatCurrency(line.lineTotal ?? line.line_total)}
+                                  </span>
+                                </div>
+                              );
+                            }) : (
+                              <p>{transaction.items || 'Item quantities are unavailable for this legacy record.'}</p>
+                            )}
                           </div>
-                          <div>
-                            <span>{transaction.items || 'Items unavailable'}</span>
-                            {lines.length ? lines.map((line) => (
-                              <span key={line.id}>
-                                {[line.itemType, line.sku ? `SKU ${line.sku}` : null].filter(Boolean).join(' · ')}{line.itemType || line.sku ? ' · ' : ''}
-                                {line.itemName || line.item_name} · Qty {line.quantity} · {formatCurrency(line.unitPrice ?? line.unit_price)} each · {formatCurrency(line.lineTotal ?? line.line_total)}
-                              </span>
-                            )) : <span>Item quantities are unavailable for this legacy record.</span>}
-                          </div>
-                          <strong>{formatCurrency(total)}</strong>
-                        </div>
+                        </article>
                       );
                     })}
                   </div>
@@ -4656,6 +5706,8 @@ function App() {
                             <option value="LENS ONLY">Lens only</option>
                             <option value="SUNGLASSES">Sunglasses</option>
                             <option value="ONLY FRAME">Frame only</option>
+                            <option value="KIDS">Kids</option>
+                            <option value="CONTACT LENSES">Contact lenses</option>
                           </select>
                         </div>
                         <div className="form-group">
@@ -4792,6 +5844,8 @@ function App() {
                       <option value="PRESCRIPTION">Prescription</option>
                       <option value="SUNGLASSES">Sunglasses</option>
                       <option value="ONLY FRAME">Frame only</option>
+                      <option value="KIDS">Kids</option>
+                      <option value="CONTACT LENSES">Contact lenses</option>
                       <option value="ACCESSORIES">Accessories</option>
                     </select>
                   </div>
@@ -4821,6 +5875,21 @@ function App() {
                         <label className="form-label" htmlFor="purchase-prescription-os">OS (Left)</label>
                         <input id="purchase-prescription-os" className="form-input" maxLength="100" value={purchaseForm.prescriptionOs}
                           onChange={(event) => updatePurchaseForm('prescriptionOs', event.target.value)} />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="purchase-prescription-os-astigmatism">OS Astigmatism</label>
+                        <input id="purchase-prescription-os-astigmatism" className="form-input" maxLength="100" value={purchaseForm.prescriptionOsAstigmatism}
+                          onChange={(event) => updatePurchaseForm('prescriptionOsAstigmatism', event.target.value)} />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="purchase-prescription-od-astigmatism">OD Astigmatism</label>
+                        <input id="purchase-prescription-od-astigmatism" className="form-input" maxLength="100" value={purchaseForm.prescriptionOdAstigmatism}
+                          onChange={(event) => updatePurchaseForm('prescriptionOdAstigmatism', event.target.value)} />
+                      </div>
+                      <div className="form-group">
+                        <label className="form-label" htmlFor="purchase-prescription-reading-power">Reading Power</label>
+                        <input id="purchase-prescription-reading-power" className="form-input" maxLength="100" value={purchaseForm.readingPower}
+                          onChange={(event) => updatePurchaseForm('readingPower', event.target.value)} />
                       </div>
                       <div className="form-group">
                         <label className="form-label" htmlFor="purchase-prescription-pd">PD</label>
@@ -4959,6 +6028,27 @@ function App() {
                   <span className="text-xs">Current: {prescriptionBeforeOs || 'Not recorded'}</span>
                 </div>
                 <div className="form-group">
+                  <label className="form-label" htmlFor="update-prescription-os-astigmatism">OS Astigmatism</label>
+                  <input id="update-prescription-os-astigmatism" className="form-input" maxLength="100"
+                    value={prescriptionDraft.prescriptionOsAstigmatism}
+                    onChange={(event) => setPrescriptionDraft((current) => ({ ...current, prescriptionOsAstigmatism: event.target.value }))} />
+                  <span className="text-xs">Current: {prescriptionBeforeOsAstigmatism || 'Not recorded'}</span>
+                </div>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="update-prescription-od-astigmatism">OD Astigmatism</label>
+                  <input id="update-prescription-od-astigmatism" className="form-input" maxLength="100"
+                    value={prescriptionDraft.prescriptionOdAstigmatism}
+                    onChange={(event) => setPrescriptionDraft((current) => ({ ...current, prescriptionOdAstigmatism: event.target.value }))} />
+                  <span className="text-xs">Current: {prescriptionBeforeOdAstigmatism || 'Not recorded'}</span>
+                </div>
+                <div className="form-group">
+                  <label className="form-label" htmlFor="update-prescription-reading-power">Reading Power</label>
+                  <input id="update-prescription-reading-power" className="form-input" maxLength="100"
+                    value={prescriptionDraft.readingPower}
+                    onChange={(event) => setPrescriptionDraft((current) => ({ ...current, readingPower: event.target.value }))} />
+                  <span className="text-xs">Current: {prescriptionBeforeReadingPower || 'Not recorded'}</span>
+                </div>
+                <div className="form-group">
                   <label className="form-label" htmlFor="update-prescription-pd">PD</label>
                   <input id="update-prescription-pd" className="form-input" maxLength="100"
                     value={prescriptionDraft.pd}
@@ -4977,6 +6067,9 @@ function App() {
                 <h4>Values to be saved</h4>
                 <p><strong>OD:</strong> {prescriptionBeforeOd || 'Not recorded'} → {prescriptionDraft.prescriptionOd.trim() || 'Not recorded'}{prescriptionChangedOd ? ' (changed)' : ' (unchanged)'}</p>
                 <p><strong>OS:</strong> {prescriptionBeforeOs || 'Not recorded'} → {prescriptionDraft.prescriptionOs.trim() || 'Not recorded'}{prescriptionChangedOs ? ' (changed)' : ' (unchanged)'}</p>
+                <p><strong>Reading power:</strong> {prescriptionBeforeReadingPower || 'Not recorded'} → {prescriptionDraft.readingPower.trim() || 'Not recorded'}{prescriptionChangedReadingPower ? ' (changed)' : ' (unchanged)'}</p>
+                <p><strong>OD astigmatism:</strong> {prescriptionBeforeOdAstigmatism || 'Not recorded'} → {prescriptionDraft.prescriptionOdAstigmatism.trim() || 'Not recorded'}{prescriptionChangedOdAstigmatism ? ' (changed)' : ' (unchanged)'}</p>
+                <p><strong>OS astigmatism:</strong> {prescriptionBeforeOsAstigmatism || 'Not recorded'} → {prescriptionDraft.prescriptionOsAstigmatism.trim() || 'Not recorded'}{prescriptionChangedOsAstigmatism ? ' (changed)' : ' (unchanged)'}</p>
                 <p><strong>PD:</strong> {prescriptionBeforePd || 'Not recorded'} → {prescriptionDraft.pd.trim() || 'Not recorded'}{prescriptionChangedPd ? ' (changed)' : ' (unchanged)'}</p>
                 <p><strong>RX BY:</strong> {prescriptionBeforeRxBy || 'Not recorded'} → {prescriptionDraft.rxBy.trim() || 'Not recorded'}{prescriptionChangedRxBy ? ' (changed)' : ' (unchanged)'}</p>
               </section>
@@ -5015,12 +6108,13 @@ function App() {
               <div className="profile-section">
                 <div className="section-title-with-button">
                   <h4>My Profile</h4>
-                  {!editingOwnProfile && (
+                  {!editingOwnProfile && !isCashier && (
                     <button className="btn btn-secondary btn-sm" onClick={() => {
                       setEditingOwnProfile(true);
                       setProfileFormData({
                         username: loggedInUser?.username || '',
                         password: '',
+                        confirmPassword: '',
                         displayName: loggedInUser?.displayName || ''
                       });
                     }}>Edit</button>
@@ -5052,16 +6146,28 @@ function App() {
                       <input 
                         className="form-input" 
                         type="password"
+                        minLength={profileFormData.password ? 12 : undefined}
                         placeholder="Leave blank to keep current password"
                         value={profileFormData.password}
                         onChange={(e) => setProfileFormData({...profileFormData, password: e.target.value})}
+                      />
+                    </div>
+                    <div className="form-group">
+                      <label className="form-label">Confirm New Password</label>
+                      <input
+                        className="form-input"
+                        type="password"
+                        required={Boolean(profileFormData.password)}
+                        placeholder="Re-enter new password"
+                        value={profileFormData.confirmPassword}
+                        onChange={(e) => setProfileFormData({...profileFormData, confirmPassword: e.target.value})}
                       />
                     </div>
                     <div className="form-actions">
                       <button type="submit" className="btn btn-primary btn-sm">Save Changes</button>
                       <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
                         setEditingOwnProfile(false);
-                        setProfileFormData({ username: '', password: '', displayName: '' });
+                        setProfileFormData({ username: '', password: '', confirmPassword: '', displayName: '' });
                       }}>Cancel</button>
                     </div>
                   </form>
@@ -5083,17 +6189,34 @@ function App() {
                 )}
               </div>
 
+              <div className="profile-section">
+                {profileLogoutError ? <div className="workflow-error" role="alert">{profileLogoutError}</div> : null}
+                <button className="btn btn-secondary" type="button" onClick={() => {
+                  setProfileLogoutError('');
+                  setShowLogoutConfirmation(true);
+                }} disabled={profileLogoutSaving}>
+                  {profileLogoutSaving ? 'Logging out…' : 'Log out'}
+                </button>
+              </div>
+
               {/* Admin Account Management Section */}
               {isAdmin && (
                 <div className="profile-section">
                   <div className="section-title-with-button">
                     <h4>Manage Accounts</h4>
-                    {!showAddAccountForm && (
-                      <button className="btn btn-primary btn-sm" onClick={() => setShowAddAccountForm(true)}>+ Add Account</button>
+                    {isSuperAdmin && !showAddAccountForm && (
+                      <button className="btn btn-primary btn-sm" onClick={() => {
+                        setProfileAccountError('');
+                        setProfileAccountMessage('');
+                        setNewAccountForm({ username: '', password: '', confirmPassword: '', displayName: '', role: 'STAFF' });
+                        setShowAddAccountForm(true);
+                      }}>+ Add Account</button>
                     )}
                   </div>
+                  {profileAccountError ? <div className="workflow-error" role="alert">{profileAccountError}</div> : null}
+                  {profileAccountMessage ? <div className="workflow-success" role="status">{profileAccountMessage}</div> : null}
 
-                  {showAddAccountForm && (
+                  {showAddAccountForm && isSuperAdmin && (
                     <div className="add-account-form-container">
                       <form onSubmit={handleAddAccount} className="profile-form">
                         <h5>Create New Account</h5>
@@ -5102,6 +6225,7 @@ function App() {
                           <input 
                             className="form-input" 
                             type="text"
+                            required
                             value={newAccountForm.username}
                             onChange={(e) => setNewAccountForm({...newAccountForm, username: e.target.value})}
                             placeholder="New username"
@@ -5112,6 +6236,7 @@ function App() {
                           <input 
                             className="form-input" 
                             type="text"
+                            required
                             value={newAccountForm.displayName}
                             onChange={(e) => setNewAccountForm({...newAccountForm, displayName: e.target.value})}
                             placeholder="Full name"
@@ -5122,9 +6247,22 @@ function App() {
                           <input 
                             className="form-input" 
                             type="password"
+                            required
                             value={newAccountForm.password}
                             onChange={(e) => setNewAccountForm({...newAccountForm, password: e.target.value})}
-                            placeholder="Password"
+                            placeholder="At least 12 characters"
+                            minLength={12}
+                          />
+                        </div>
+                        <div className="form-group">
+                          <label className="form-label">Confirm Password</label>
+                          <input
+                            className="form-input"
+                            type="password"
+                            required
+                            value={newAccountForm.confirmPassword}
+                            onChange={(e) => setNewAccountForm({...newAccountForm, confirmPassword: e.target.value})}
+                            placeholder="Re-enter password"
                           />
                         </div>
                         <div className="form-group">
@@ -5135,14 +6273,15 @@ function App() {
                             onChange={(e) => setNewAccountForm({...newAccountForm, role: e.target.value})}
                           >
                             <option value="STAFF">Staff</option>
+                            <option value="CASHIER">Cashier</option>
                             <option value="ADMIN">Admin</option>
                           </select>
                         </div>
                         <div className="form-actions">
-                          <button type="submit" className="btn btn-primary btn-sm">Create Account</button>
+                          <button type="submit" className="btn btn-primary btn-sm">Review Account</button>
                           <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
                             setShowAddAccountForm(false);
-                            setNewAccountForm({ username: '', password: '', displayName: '', role: 'STAFF' });
+                            setNewAccountForm({ username: '', password: '', confirmPassword: '', displayName: '', role: 'STAFF' });
                           }}>Cancel</button>
                         </div>
                       </form>
@@ -5164,6 +6303,7 @@ function App() {
                                   onChange={(e) => setEditingAccountForm({role: e.target.value})}
                                 >
                                   <option value="STAFF">Staff</option>
+                                  <option value="CASHIER">Cashier</option>
                                   <option value="ADMIN">Admin</option>
                                 </select>
                                 <div className="account-actions">
@@ -5185,20 +6325,26 @@ function App() {
                                 onClick={() => loadActivityHistory(user.id)}
                                 style={{ marginRight: 8 }}
                               >View Activity</button>
-                              <button 
-                                className="btn btn-secondary btn-sm" 
-                                onClick={() => {
-                                  setEditingAccountId(user.id);
-                                  setEditingAccountForm({role: user.role});
-                                }}
-                              >Edit Role</button>
-                              <button 
-                                className="btn btn-danger btn-sm" 
-                                onClick={() => {
-                                  setDeleteConfirmation(user);
-                                  setDeleteConfirmationText('');
-                                }}
-                              >Delete</button>
+                              {user.role !== 'SUPER_ADMIN' ? <>
+                                {isSuperAdmin ? (
+                                  <button
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => {
+                                      setEditingAccountId(user.id);
+                                      setEditingAccountForm({role: user.role});
+                                    }}
+                                  >Edit Role</button>
+                                ) : null}
+                                {user.id !== loggedInUser?.id && (isSuperAdmin || user.role !== 'STAFF') ? (
+                                  <button
+                                    className="btn btn-danger btn-sm"
+                                    onClick={() => {
+                                      setDeleteConfirmation(user);
+                                      setDeleteConfirmationText('');
+                                    }}
+                                  >Delete</button>
+                                ) : null}
+                              </> : <span className="text-xs">Protected owner account</span>}
                             </div>
                           )}
                         </div>
@@ -5212,12 +6358,12 @@ function App() {
                 </div>
               )}
 
-              {!isAdmin && (
+              {isStaff && (
                 <div className="profile-section">
                   <div className="staff-notice">
                     <div className="notice-text">
                       <strong>Staff Access</strong><br />
-                      You can use POS and inventory purchase, receiving, and damaged-stock workflows. Product catalog edits and account management require an administrator.
+                      You can view inventory and send low-stock, restock, or damaged-item requests. Administrators review all submitted notes and requests.
                     </div>
                   </div>
                 </div>
@@ -5227,13 +6373,47 @@ function App() {
         </div>
       )}
 
+      {showLogoutConfirmation && (
+        <div className="modal-overlay" onClick={() => {
+          if (!profileLogoutSaving) {
+            setShowLogoutConfirmation(false);
+            setProfileLogoutError('');
+          }
+        }}>
+          <div className="modal-content delete-confirmation-modal" role="dialog" aria-modal="true"
+            aria-labelledby="logout-confirmation-heading" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <h3 id="logout-confirmation-heading">Confirm Log Out</h3>
+              <button className="modal-close" type="button" disabled={profileLogoutSaving}
+                onClick={() => {
+                  setShowLogoutConfirmation(false);
+                  setProfileLogoutError('');
+                }}>Close</button>
+            </div>
+            <div className="modal-body">
+              <p>Are you sure you want to log out?</p>
+              {profileLogoutError ? <div className="workflow-error" role="alert">{profileLogoutError}</div> : null}
+              <div className="form-actions" style={{ marginTop: 16 }}>
+                <button className="btn btn-primary" type="button" onClick={handleLogout} disabled={profileLogoutSaving}>
+                  {profileLogoutSaving ? 'Logging out…' : 'Yes, log out'}
+                </button>
+                <button className="btn btn-secondary" type="button" onClick={() => {
+                  setShowLogoutConfirmation(false);
+                  setProfileLogoutError('');
+                }} disabled={profileLogoutSaving}>Cancel</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Delete Confirmation Dialog */}
       {deleteConfirmation && (
-        <div className="modal-overlay" onClick={() => setDeleteConfirmation(null)}>
+        <div className="modal-overlay" onClick={() => { if (!deletingAccount) setDeleteConfirmation(null); }}>
           <div className="modal-content delete-confirmation-modal" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3>Delete Account</h3>
-              <button className="modal-close" onClick={() => setDeleteConfirmation(null)}>Close</button>
+              <button className="modal-close" disabled={deletingAccount} onClick={() => setDeleteConfirmation(null)}>Close</button>
             </div>
             <div className="modal-body">
               <div className="warning-message">
@@ -5249,14 +6429,15 @@ function App() {
               </div>
               
               <div className="confirmation-input">
-                <label className="form-label">Type "yes" to confirm deletion:</label>
+                <label className="form-label">Type "confirm" to confirm deletion:</label>
                 <input 
                   className="form-input"
                   type="text"
                   value={deleteConfirmationText}
                   onChange={(e) => setDeleteConfirmationText(e.target.value)}
-                  placeholder='Type "yes"'
+                  placeholder='Type "confirm"'
                   autoFocus
+                  disabled={deletingAccount}
                 />
               </div>
 
@@ -5264,11 +6445,11 @@ function App() {
                 <button 
                   className="btn btn-danger" 
                   onClick={handleDeleteAccount}
-                  disabled={deleteConfirmationText.toLowerCase() !== 'yes'}
-                  style={deleteConfirmationText.toLowerCase() !== 'yes' ? { opacity: 0.5, cursor: 'not-allowed' } : {}}
-                >Delete Account</button>
+                  disabled={deleteConfirmationText.trim().toLowerCase() !== 'confirm' || deletingAccount}
+                >{deletingAccount ? 'Deleting…' : 'Delete Account'}</button>
                 <button 
                   className="btn btn-secondary" 
+                  disabled={deletingAccount}
                   onClick={() => setDeleteConfirmation(null)}
                 >Cancel</button>
               </div>
@@ -5276,6 +6457,201 @@ function App() {
           </div>
         </div>
       )}
+
+      {pendingAccountCreation && (
+        <div className="modal-overlay" onClick={() => { if (!accountCreationSaving) setPendingAccountCreation(null); }}>
+          <div className="modal-content delete-confirmation-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>Confirm New Account</h3>
+              <button className="modal-close" disabled={accountCreationSaving} onClick={() => setPendingAccountCreation(null)}>Close</button>
+            </div>
+            <div className="modal-body">
+              <p>Please confirm you want to create this account:</p>
+              <div className="profile-display" style={{ marginTop: 14 }}>
+                <div className="profile-row">
+                  <span className="profile-label">Name:</span>
+                  <span>{pendingAccountCreation.payload.displayName}</span>
+                </div>
+                <div className="profile-row">
+                  <span className="profile-label">Username:</span>
+                  <span>@{pendingAccountCreation.payload.username}</span>
+                </div>
+                <div className="profile-row">
+                  <span className="profile-label">Role:</span>
+                  <span>{formatUserRole(pendingAccountCreation.payload.role)}</span>
+                </div>
+              </div>
+              {accountCreationConfirmError ? <div className="workflow-error" role="alert">{accountCreationConfirmError}</div> : null}
+              <div className="form-actions" style={{ marginTop: 16 }}>
+                <button className="btn btn-primary" type="button" onClick={confirmAccountCreation} disabled={accountCreationSaving}>
+                  {accountCreationSaving ? 'Creating account…' : 'Confirm and Create'}
+                </button>
+                <button className="btn btn-secondary" type="button" onClick={() => setPendingAccountCreation(null)} disabled={accountCreationSaving}>
+                  Cancel
+                </button>
+              </div>
+              {accountCreationSaving ? <div className="form-hint" role="status" aria-live="polite">Please wait while the account is created.</div> : null}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingStaffRequest && (
+        <div className="modal-overlay" onClick={() => { if (!staffRequestSaving) setPendingStaffRequest(null); }}>
+          <div className="modal-content delete-confirmation-modal" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <h3>Confirm Inventory Request</h3>
+              <button className="modal-close" type="button" disabled={staffRequestSaving}
+                onClick={() => setPendingStaffRequest(null)}>Close</button>
+            </div>
+            <div className="modal-body">
+              <p>Please check the request details before sending it to all administrators.</p>
+              <div className="profile-display" style={{ marginTop: 14 }}>
+                <div className="profile-row">
+                  <span className="profile-label">Request:</span>
+                  <span>{pendingStaffRequest.requestType.replace('_', ' ')}</span>
+                </div>
+                <div className="profile-row">
+                  <span className="profile-label">Product:</span>
+                  <span>{pendingStaffRequest.productName}</span>
+                </div>
+                {pendingStaffRequest.quantity ? (
+                  <div className="profile-row">
+                    <span className="profile-label">Quantity:</span>
+                    <span>{pendingStaffRequest.quantity}</span>
+                  </div>
+                ) : null}
+                <div className="profile-row">
+                  <span className="profile-label">Note:</span>
+                  <span>{pendingStaffRequest.note || 'No additional note.'}</span>
+                </div>
+              </div>
+              {staffRequestError ? <div className="workflow-error" role="alert">{staffRequestError}</div> : null}
+              <div className="form-actions" style={{ marginTop: 16 }}>
+                <button className="btn btn-primary" type="button" onClick={confirmStaffRequest}
+                  disabled={staffRequestSaving}>
+                  {staffRequestSaving ? 'Sending request…' : 'Confirm and Send'}
+                </button>
+                <button className="btn btn-secondary" type="button" disabled={staffRequestSaving}
+                  onClick={() => setPendingStaffRequest(null)}>Cancel</button>
+              </div>
+              {staffRequestSaving ? (
+                <div className="form-hint" role="status" aria-live="polite">Please wait while your request is sent.</div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {requestToResolve && (
+        <div className="modal-overlay" onClick={() => { if (!resolvingStaffRequest) setRequestToResolve(null); }}>
+          <div className="modal-content delete-confirmation-modal" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <h3>Resolve Staff Request</h3>
+              <button className="modal-close" type="button" disabled={resolvingStaffRequest}
+                onClick={() => setRequestToResolve(null)}>Close</button>
+            </div>
+            <div className="modal-body">
+              <p>Confirm that you have reviewed this staff request:</p>
+              <div className="profile-display" style={{ marginTop: 14 }}>
+                <div className="profile-row">
+                  <span className="profile-label">Request:</span>
+                  <span>{requestToResolve.requestType.replace('_', ' ')}</span>
+                </div>
+                <div className="profile-row">
+                  <span className="profile-label">Product:</span>
+                  <span>{requestToResolve.productName}</span>
+                </div>
+                <div className="profile-row">
+                  <span className="profile-label">From:</span>
+                  <span>{requestToResolve.staffName}</span>
+                </div>
+                {requestToResolve.quantity ? (
+                  <div className="profile-row">
+                    <span className="profile-label">Quantity:</span>
+                    <span>{requestToResolve.quantity}</span>
+                  </div>
+                ) : null}
+                <div className="profile-row">
+                  <span className="profile-label">Note:</span>
+                  <span>{requestToResolve.note || 'No additional note.'}</span>
+                </div>
+              </div>
+              {staffRequestError ? <div className="workflow-error" role="alert">{staffRequestError}</div> : null}
+              <div className="form-actions" style={{ marginTop: 16 }}>
+                <button className="btn btn-primary" type="button" onClick={handleResolveStaffRequest}
+                  disabled={resolvingStaffRequest}>
+                  {resolvingStaffRequest ? 'Resolving…' : 'Confirm and Resolve'}
+                </button>
+                <button className="btn btn-secondary" type="button" disabled={resolvingStaffRequest}
+                  onClick={() => setRequestToResolve(null)}>Cancel</button>
+              </div>
+              {resolvingStaffRequest ? (
+                <div className="form-hint" role="status" aria-live="polite">Please wait while the request is resolved.</div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showUserForm && editingUser && isAdmin ? (
+        <div className="modal-overlay" onClick={closeUserForm}>
+          <div className="modal-content user-edit-modal" role="dialog" aria-modal="true"
+            aria-labelledby="edit-user-heading" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <h3 id="edit-user-heading">Edit User</h3>
+              <button className="modal-close" type="button" onClick={closeUserForm} disabled={userFormSaving}
+                aria-label="Close edit user">×</button>
+            </div>
+            <form className="modal-body grid-2" onSubmit={handleUserSubmit} aria-busy={userFormSaving}>
+              {userError ? <div className="workflow-error user-edit-form-message" role="alert">{userError}</div> : null}
+              <div className="form-group">
+                <label className="form-label">Username</label>
+                <input className="form-input" required value={userForm.username}
+                  onChange={(event) => handleUserFormChange('username', event.target.value)}
+                  disabled={userFormSaving} />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Password</label>
+                <input className="form-input" type="password" minLength={userForm.password ? 12 : undefined}
+                  value={userForm.password} onChange={(event) => handleUserFormChange('password', event.target.value)}
+                  placeholder="Leave blank to keep password" disabled={userFormSaving} />
+                <div className="form-hint">To change the password, enter a new password with at least 12 characters.</div>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Display Name</label>
+                <input className="form-input" required value={userForm.displayName}
+                  onChange={(event) => handleUserFormChange('displayName', event.target.value)}
+                  disabled={userFormSaving} />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Confirm New Password</label>
+                <input className="form-input" type="password" required={Boolean(userForm.password)}
+                  value={userPasswordConfirm} onChange={(event) => setUserPasswordConfirm(event.target.value)}
+                  placeholder="Leave blank if password is unchanged" disabled={userFormSaving} />
+              </div>
+              <div className="form-group">
+                <label className="form-label">Role</label>
+                <select className="form-select" value={userForm.role}
+                  onChange={(event) => handleUserFormChange('role', event.target.value)}
+                  disabled={!isSuperAdmin || userFormSaving}>
+                  <option value="STAFF">Staff</option>
+                  <option value="CASHIER">Cashier</option>
+                  <option value="ADMIN">Admin</option>
+                </select>
+                {!isSuperAdmin ? <div className="form-hint">Only the Super Admin can change account roles.</div> : null}
+              </div>
+              <div className="form-actions user-edit-form-actions">
+                <button className="btn btn-secondary" type="button" onClick={closeUserForm} disabled={userFormSaving}>Cancel</button>
+                <button className="btn btn-primary" type="submit" disabled={userFormSaving}>
+                  {userFormSaving ? 'Saving account…' : 'Save Changes'}
+                </button>
+                {userFormSaving ? <div className="form-hint" role="status" aria-live="polite">Please wait while the account is saved.</div> : null}
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
     </>
   );
 }

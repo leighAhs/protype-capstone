@@ -26,6 +26,14 @@ public class UserService {
     return userRepository.findAll();
   }
 
+  public boolean usernameExists(String username, Integer excludedUserId) {
+    return userRepository.existsByNormalizedUsername(username, excludedUserId);
+  }
+
+  public boolean fullNameExists(String fullName, Integer excludedUserId) {
+    return userRepository.existsByNormalizedFullName(fullName, excludedUserId);
+  }
+
   @Transactional
   public Optional<User> findByCredentials(String username, String password) {
     if (username == null || password == null) return Optional.empty();
@@ -60,15 +68,20 @@ public class UserService {
   }
 
   public boolean deleteUser(int id) {
-    if (!userRepository.existsById(id)) {
+    Optional<User> user = userRepository.findById(id);
+    if (user.isEmpty() || user.get().getRole() == Role.SUPER_ADMIN) {
       return false;
     }
-    userRepository.deleteById(id);
+    userRepository.delete(user.get());
     return true;
   }
 
   public List<UserActivityLog> getActivityHistory(int userId) {
     return activityLogRepository.findByUserIdOrderByEventTimestampDesc(userId);
+  }
+
+  public List<UserActivityLog> getAllActivityHistory() {
+    return activityLogRepository.findAllByOrderByEventTimestampDesc();
   }
 
   public UserActivityLog logActivity(int userId, String description) {

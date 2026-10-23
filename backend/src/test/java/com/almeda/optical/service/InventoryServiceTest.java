@@ -77,6 +77,20 @@ class InventoryServiceTest {
   }
 
   @Test
+  void cancellationRestoresStockAndRecordsACancelMovement() {
+    InventoryProduct product = product(3);
+    when(productRepository.findByIdForUpdate(2)).thenReturn(Optional.of(product));
+    when(productRepository.save(any(InventoryProduct.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+    InventoryProduct restored = inventoryService.restoreCancelledSale(2, 2, "Sale cancelled TXN-test", 10, 4);
+
+    assertEquals(5, restored.getInStock());
+    verify(movementRepository).save(argThat(movement -> movement.getMovementType().equals("CANCEL")
+        && movement.getQuantity() == 2 && movement.getQuantityBefore() == 3
+        && movement.getQuantityAfter() == 5 && movement.getUserId() == 4));
+  }
+
+  @Test
   void preventsSalesOfDamagedUnitsThatRemainInPhysicalStock() {
     InventoryProduct product = product(10);
     when(productRepository.findByIdForUpdate(2)).thenReturn(Optional.of(product));

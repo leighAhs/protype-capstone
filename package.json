@@ -7,6 +7,7 @@
     "dev": "vite",
     "backend": "backend\\mvnw.cmd -f backend/pom.xml spring-boot:run",
     "build": "vite build",
+    "package:windows": "scripts\\package-windows.cmd",
     "preview": "vite preview",
     "test": "node --test"
   },

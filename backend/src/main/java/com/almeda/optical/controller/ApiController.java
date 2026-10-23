@@ -6,6 +6,7 @@ import com.almeda.optical.model.InventoryProduct;
 import com.almeda.optical.model.PendingTransaction;
 import com.almeda.optical.model.Role;
 import com.almeda.optical.model.Transaction;
+import com.almeda.optical.model.User;
 import com.almeda.optical.repository.CustomerRepository;
 import com.almeda.optical.repository.ForecastMonthlyRepository;
 import com.almeda.optical.repository.InventoryMovementRepository;
@@ -14,13 +15,16 @@ import com.almeda.optical.repository.PendingTransactionRepository;
 import com.almeda.optical.repository.TopDemandRepository;
 import com.almeda.optical.repository.TransactionItemRepository;
 import com.almeda.optical.repository.TransactionRepository;
+import com.almeda.optical.repository.UserRepository;
+import com.almeda.optical.service.AdminDataResetService;
 import com.almeda.optical.service.AuthContext;
 import com.almeda.optical.service.CustomerPrescriptionService;
 import com.almeda.optical.service.CustomerProfileService;
 import com.almeda.optical.service.ForecastService;
-import com.almeda.optical.service.IprogSmsService;
 import com.almeda.optical.service.InventoryService;
 import com.almeda.optical.service.InventoryWorkflowService;
+import com.almeda.optical.service.IprogSmsService;
+import com.almeda.optical.service.PasswordHasher;
 import com.almeda.optical.service.TransactionService;
 import jakarta.servlet.http.HttpSession;
 import org.slf4j.Logger;
@@ -50,6 +54,7 @@ public class ApiController {
   private final InventoryProductRepository inventoryProductRepository;
   private final InventoryMovementRepository inventoryMovementRepository;
   private final TransactionRepository transactionRepository;
+  private final UserRepository userRepository;
   private final TransactionItemRepository transactionItemRepository;
   private final PendingTransactionRepository pendingTransactionRepository;
   private final ForecastService forecastService;
@@ -59,8 +64,10 @@ public class ApiController {
   private final CustomerPrescriptionService customerPrescriptionService;
   private final CustomerProfileService customerProfileService;
   private final IprogSmsService iprogSmsService;
+  private final AdminDataResetService adminDataResetService;
 
   public ApiController(AuthContext authContext, CustomerRepository customerRepository,
+                       UserRepository userRepository,
                        InventoryProductRepository inventoryProductRepository,
                        InventoryMovementRepository inventoryMovementRepository,
                        TransactionRepository transactionRepository,
@@ -71,9 +78,11 @@ public class ApiController {
                        TransactionService transactionService,
                        CustomerPrescriptionService customerPrescriptionService,
                        CustomerProfileService customerProfileService,
-                       IprogSmsService iprogSmsService) {
+                       IprogSmsService iprogSmsService,
+                       AdminDataResetService adminDataResetService) {
     this.authContext = authContext;
     this.customerRepository = customerRepository;
+    this.userRepository = userRepository;
     this.inventoryProductRepository = inventoryProductRepository;
     this.inventoryMovementRepository = inventoryMovementRepository;
     this.transactionRepository = transactionRepository;
@@ -86,11 +95,12 @@ public class ApiController {
     this.customerPrescriptionService = customerPrescriptionService;
     this.customerProfileService = customerProfileService;
     this.iprogSmsService = iprogSmsService;
+    this.adminDataResetService = adminDataResetService;
   }
 
   @GetMapping("/data")
   public Map<String, Object> getData(HttpSession session) {
-    authContext.requireUser(session);
+    authContext.requireAdmin(session);
     Map<String, Object> payload = new HashMap<>();
     payload.put("customers", customerRepository.findAll());
     payload.put("inventory", inventoryProductRepository.findAll());
@@ -104,7 +114,7 @@ public class ApiController {
 
   @GetMapping("/forecast/demand")
   public Map<String, Object> getDemandForecast(HttpSession session) {
-    authContext.requireUser(session);
+    authContext.requireAdmin(session);
     return forecastService.demandForecast();
   }
 
@@ -112,6 +122,13 @@ public class ApiController {
   public List<InventoryProduct> getInventory(HttpSession session) {
     authContext.requireUser(session);
     return inventoryProductRepository.findAll();
+  }
+
+  @DeleteMapping("/inventory")
+  public Map<String, Integer> deleteAllInventory(HttpSession session, @RequestBody ResetRequest payload) {
+    var user = authContext.requireSuperAdmin(session);
+    verifyResetPassword(user, payload);
+    return Map.of("deletedCount", adminDataResetService.deleteAllInventory(user));
   }
 
   @PostMapping("/inventory")
@@ -133,14 +150,14 @@ public class ApiController {
 
   @GetMapping("/inventory/purchase-orders")
   public List<InventoryWorkflowService.PurchaseOrderView> getPurchaseOrders(HttpSession session) {
-    authContext.requireUser(session);
+    authContext.requireAdmin(session);
     return inventoryWorkflowService.purchaseOrders();
   }
 
   @PostMapping("/inventory/purchase-orders")
   public ResponseEntity<InventoryWorkflowService.PurchaseOrderView> createPurchaseOrder(
       HttpSession session, @RequestBody PurchaseOrderPayload payload) {
-    var user = authContext.requireUser(session);
+    var user = authContext.requireAdmin(session);
     payload = requiredPayload(payload);
     List<InventoryWorkflowService.PurchaseOrderLineInput> lines = payload.lines() == null ? null
         : payload.lines().stream().map(line -> {
@@ -158,15 +175,15 @@ public class ApiController {
   @DeleteMapping("/inventory/purchase-orders/{orderId}")
   public InventoryWorkflowService.PurchaseOrderView cancelPurchaseOrder(
       HttpSession session, @PathVariable Integer orderId) {
-    authContext.requireUser(session);
-    return inventoryWorkflowService.cancelPurchaseOrder(orderId);
+    var user = authContext.requireAdmin(session);
+    return inventoryWorkflowService.cancelPurchaseOrder(orderId, user.getId());
   }
 
   @PostMapping("/inventory/purchase-orders/{orderId}/lines/{lineId}/receipts")
   public InventoryWorkflowService.PurchaseOrderView receivePurchaseOrderLine(
       HttpSession session, @PathVariable Integer orderId, @PathVariable Integer lineId,
       @RequestBody InventoryReceiptPayload payload) {
-    var user = authContext.requireUser(session);
+    var user = authContext.requireAdmin(session);
     payload = requiredPayload(payload);
     return inventoryWorkflowService.recordReceipt(orderId, lineId, wholeNumber(payload.quantity(), "Received quantity"),
         payload.idempotencyKey(), user.getId());
@@ -176,22 +193,29 @@ public class ApiController {
   public InventoryWorkflowService.PurchaseOrderView returnPurchaseOrderLine(
       HttpSession session, @PathVariable Integer orderId, @PathVariable Integer lineId,
       @RequestBody InventorySupplierReturnPayload payload) {
-    var user = authContext.requireUser(session);
+    var user = authContext.requireAdmin(session);
     payload = requiredPayload(payload);
     return inventoryWorkflowService.returnPurchaseOrderLine(orderId, lineId,
         wholeNumber(payload.quantity(), "Return quantity"), payload.idempotencyKey(), user.getId());
   }
 
+  @PostMapping("/inventory/purchase-orders/{orderId}/lines/{lineId}/returns/cancel")
+  public InventoryWorkflowService.PurchaseOrderView cancelPurchaseOrderLineReturn(
+      HttpSession session, @PathVariable Integer orderId, @PathVariable Integer lineId) {
+    var user = authContext.requireAdmin(session);
+    return inventoryWorkflowService.cancelPurchaseOrderLineReturn(orderId, lineId, user.getId());
+  }
+
   @GetMapping("/inventory/damaged-items")
   public List<InventoryWorkflowService.DamagedItemView> getDamagedItems(HttpSession session) {
-    authContext.requireUser(session);
+    authContext.requireAdmin(session);
     return inventoryWorkflowService.damagedItems();
   }
 
   @PostMapping("/inventory/damaged-items")
   public ResponseEntity<InventoryWorkflowService.DamagedItemView> recordDamagedStock(
       HttpSession session, @RequestBody StockChangePayload payload) {
-    var user = authContext.requireUser(session);
+    var user = authContext.requireAdmin(session);
     payload = requiredPayload(payload);
     return ResponseEntity.status(HttpStatus.CREATED).body(
         inventoryWorkflowService.recordDamage(payload.productId(),
@@ -201,7 +225,7 @@ public class ApiController {
   @DeleteMapping("/inventory/damaged-items/{damagedItemId}")
   public InventoryWorkflowService.DamagedItemView removeDamagedItem(
       HttpSession session, @PathVariable Integer damagedItemId) {
-    var user = authContext.requireUser(session);
+    var user = authContext.requireAdmin(session);
     return inventoryWorkflowService.removeDamagedItem(damagedItemId, user.getId());
   }
 
@@ -209,21 +233,41 @@ public class ApiController {
   public InventoryWorkflowService.DamagedItemView returnDamagedToSupplier(
       HttpSession session, @PathVariable Integer damagedItemId,
       @RequestBody InventorySupplierReturnPayload payload) {
-    var user = authContext.requireUser(session);
+    var user = authContext.requireAdmin(session);
     payload = requiredPayload(payload);
     return inventoryWorkflowService.returnToSupplier(damagedItemId, wholeNumber(payload.quantity(), "Return quantity"),
         payload.idempotencyKey(), user.getId());
   }
 
+  @PostMapping("/inventory/damaged-items/{damagedItemId}/supplier-returns/cancel")
+  public InventoryWorkflowService.DamagedItemView cancelDamagedItemReturn(
+      HttpSession session, @PathVariable Integer damagedItemId) {
+    var user = authContext.requireAdmin(session);
+    return inventoryWorkflowService.cancelDamagedItemReturn(damagedItemId, user.getId());
+  }
+
   @GetMapping("/inventory/{productId}/movements")
-  public List<InventoryMovement> movementHistory(HttpSession session, @PathVariable Integer productId) {
-    authContext.requireUser(session);
-    return inventoryService.history(productId);
+  public List<InventoryMovementResponse> movementHistory(HttpSession session, @PathVariable Integer productId) {
+    authContext.requireAdmin(session);
+    Map<Integer, User> usersById = userRepository.findAll().stream()
+        .collect(java.util.stream.Collectors.toMap(User::getId, user -> user));
+    return inventoryService.history(productId).stream()
+        .map(movement -> {
+          User actor = movement.getUserId() == null ? null : usersById.get(movement.getUserId());
+          return new InventoryMovementResponse(movement.getId(), movement.getInventoryProductId(),
+              movement.getTransactionItemId(), movement.getUserId(), movement.getMovementType(),
+              movement.getQuantity(), movement.getQuantityBefore(), movement.getQuantityAfter(),
+              movement.getDamagedQuantityBefore(), movement.getDamagedQuantityAfter(),
+              movement.getSkuSnapshot(), movement.getProductNameSnapshot(), movement.getNotes(),
+              movement.getCreatedAt(), actor == null ? null : actor.getUsername(),
+              actor == null ? null : actor.getFullName(), actor == null ? null : actor.getRole().name());
+        })
+        .toList();
   }
 
   @GetMapping("/transactions")
   public List<Transaction> getTransactions(HttpSession session) {
-    authContext.requireUser(session);
+    authContext.requireTransactionAccess(session);
     return getTransactions();
   }
 
@@ -250,7 +294,7 @@ public class ApiController {
             "Replace the bracketed details in the SMS message before processing the transaction.");
       }
     }
-    Transaction transaction = transactionService.create(payload, authContext.requireUser(session));
+    Transaction transaction = transactionService.create(payload, authContext.requireTransactionAccess(session));
     ResponseEntity.BodyBuilder response = ResponseEntity.ok();
     if (Boolean.TRUE.equals(payload.smsConsent()) && Boolean.TRUE.equals(payload.smsSendRequested())) {
       IprogSmsService.SendResult result;
@@ -273,7 +317,7 @@ public class ApiController {
   @PostMapping("/transactions/{txnId}/sms/receipt/resend")
   public ResponseEntity<Transaction> resendTransactionReceiptSms(
       HttpSession session, @PathVariable String txnId, @RequestBody ReceiptSmsResendPayload payload) {
-    authContext.requireUser(session);
+    authContext.requireAdmin(session);
     Transaction transaction = transactionRepository.findByTxnId(txnId)
         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Transaction not found."));
     if (!transaction.hasSmsConsent()) {
@@ -306,53 +350,60 @@ public class ApiController {
   @GetMapping("/customers/{customerId}/eligible-transactions")
   public List<TransactionService.EligibleTransaction> eligibleCustomerTransactions(
       HttpSession session, @PathVariable Integer customerId) {
-    authContext.requireUser(session);
+    authContext.requireAdmin(session);
     return transactionService.eligibleTransactions(customerId);
   }
 
   @GetMapping("/customers/{customerId}/purchase-history")
   public List<TransactionService.CustomerPurchaseRecord> customerPurchaseHistory(
       HttpSession session, @PathVariable Integer customerId) {
-    authContext.requireUser(session);
+    authContext.requireAdmin(session);
     return transactionService.customerPurchaseHistory(customerId);
   }
 
   @PostMapping("/customers/{customerId}/purchase-history")
   public Transaction recordHistoricalPurchase(HttpSession session, @PathVariable Integer customerId,
       @RequestBody TransactionService.HistoricalPurchaseRequest payload) {
-    return transactionService.recordHistoricalPurchase(customerId, payload, authContext.requireUser(session));
+    return transactionService.recordHistoricalPurchase(customerId, payload, authContext.requireAdmin(session));
   }
 
   @PutMapping("/customers/{customerId}/prescription")
   public CustomerPrescriptionService.PrescriptionResult updateCustomerPrescription(
       HttpSession session, @PathVariable Integer customerId,
       @RequestBody CustomerPrescriptionService.PrescriptionUpdate payload) {
-    return customerPrescriptionService.update(customerId, payload, authContext.requireUser(session));
+    return customerPrescriptionService.update(customerId, payload, authContext.requireAdmin(session));
   }
 
   @GetMapping("/customers/{customerId}/prescription-history")
   public List<com.almeda.optical.model.CustomerPrescriptionHistory> customerPrescriptionHistory(
       HttpSession session, @PathVariable Integer customerId) {
-    authContext.requireUser(session);
+    authContext.requireAdmin(session);
     return customerPrescriptionService.history(customerId);
   }
 
   @PutMapping("/customers/{customerId}")
   public Customer updateCustomer(HttpSession session, @PathVariable Integer customerId,
                                  @RequestBody CustomerProfileService.CustomerUpdate payload) {
-    return customerProfileService.update(customerId, payload, authContext.requireUser(session));
+    return customerProfileService.update(customerId, payload, authContext.requireAdmin(session));
+  }
+
+  @DeleteMapping("/customers")
+  public Map<String, Integer> deleteAllCustomers(HttpSession session, @RequestBody ResetRequest payload) {
+    var user = authContext.requireSuperAdmin(session);
+    verifyResetPassword(user, payload);
+    return Map.of("deletedCount", adminDataResetService.deleteAllCustomers(user));
   }
 
   @PostMapping("/transactions/{txnId}/purchases")
   public Transaction addPurchaseToTransaction(HttpSession session, @PathVariable String txnId,
       @RequestBody TransactionService.PurchaseAdditionRequest payload) {
-    return transactionService.addPurchase(txnId, payload, authContext.requireUser(session));
+    return transactionService.addPurchase(txnId, payload, authContext.requireAdmin(session));
   }
 
   @GetMapping("/transactions/{txnId}/items")
   public List<com.almeda.optical.model.TransactionItem> getTransactionItems(HttpSession session,
                                                                             @PathVariable String txnId) {
-    authContext.requireUser(session);
+    authContext.requireTransactionAccess(session);
     if (!transactionRepository.findByTxnId(txnId).isPresent()
         && pendingTransactionRepository.findByTxnId(txnId).isEmpty()) {
       throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Transaction not found.");
@@ -363,7 +414,7 @@ public class ApiController {
   @PutMapping("/transactions/{txnId}/item-status")
   public ResponseEntity<Transaction> updateItemStatus(HttpSession session, @PathVariable String txnId,
                                                        @RequestBody ItemStatusPayload payload) {
-    var user = authContext.requireUser(session);
+    var user = authContext.requireAdmin(session);
     if (pendingTransactionRepository.findByTxnId(txnId).isPresent()) {
       PendingTransaction pending = pendingTransactionRepository.findByTxnId(txnId).orElseThrow();
       String itemStatus = payload.itemStatus() == null ? "" : payload.itemStatus().trim();
@@ -427,7 +478,7 @@ public class ApiController {
   @PutMapping("/transactions/{txnId}/customer-note")
   public ResponseEntity<Transaction> updateCustomerNote(HttpSession session, @PathVariable String txnId,
                                                          @RequestBody CustomerNotePayload payload) {
-    authContext.requireUser(session);
+    authContext.requireAdmin(session);
     if (payload == null) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Request body is required.");
     }
@@ -488,7 +539,7 @@ public class ApiController {
   @PutMapping("/transactions/{txnId}/payment-status")
   public Transaction updatePaymentStatus(HttpSession session, @PathVariable String txnId,
                                          @RequestBody PaymentStatusPayload payload) {
-    var user = authContext.requireUser(session);
+    var user = authContext.requireAdmin(session);
     var pending = pendingTransactionRepository.findByTxnId(txnId);
     if (pending.isPresent()) {
       PendingTransaction transaction = pending.get();
@@ -516,13 +567,13 @@ public class ApiController {
 
   @PutMapping("/transactions/{txnId}/refund-status")
   public Transaction markTransactionRefunded(HttpSession session, @PathVariable String txnId) {
-    return transactionService.markTransactionRefunded(txnId, authContext.requireUser(session));
+    return transactionService.markTransactionRefunded(txnId, authContext.requireAdmin(session));
   }
 
   @PostMapping("/transactions/{txnId}/returns")
   public Map<String, Object> returnSaleLine(HttpSession session, @PathVariable String txnId,
                                             @RequestBody TransactionService.ReturnRequest payload) {
-    var result = transactionService.processReturn(txnId, payload, authContext.requireUser(session));
+    var result = transactionService.processReturn(txnId, payload, authContext.requireAdmin(session));
     return Map.of("transaction", result.transaction(), "line", result.line(),
         "refundAmount", result.refundAmount(), "returnedSalesAmount", result.returnedSalesAmount());
   }
@@ -530,7 +581,7 @@ public class ApiController {
   @PostMapping("/customers")
   @Transactional
   public Customer addCustomer(HttpSession session, @RequestBody CustomerPayload payload) {
-    var user = authContext.requireUser(session);
+    var user = authContext.requireAdmin(session);
     if (payload == null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Customer details are required.");
     CustomerProfileService.CustomerUpdate customerDetails = customerProfileService.validate(
         new CustomerProfileService.CustomerUpdate(payload.name(), payload.contactNumber(), payload.age(),
@@ -557,6 +608,9 @@ public class ApiController {
     customer.setStatus("Active");
     customer.setPrescriptionOd(payload.prescriptionOd());
     customer.setPrescriptionOs(payload.prescriptionOs());
+    customer.setReadingPower(payload.readingPower());
+    customer.setPrescriptionOdAstigmatism(payload.prescriptionOdAstigmatism());
+    customer.setPrescriptionOsAstigmatism(payload.prescriptionOsAstigmatism());
     customer.setPd(payload.pd());
     customer.setRxBy(payload.rxBy());
     customer.setCreatedAt(LocalDateTime.now());
@@ -590,6 +644,9 @@ public class ApiController {
     transaction.setReturnedAmount(pending.getReturnedAmount());
     transaction.setCustomerId(pending.getCustomerId());
     transaction.setCustomerNote(pending.getCustomerNote());
+    transaction.setCreatedByUserId(pending.getCreatedByUserId());
+    transaction.setCreatedByUsername(pending.getCreatedByUsername());
+    transaction.setCreatedByDisplayName(pending.getCreatedByDisplayName());
     transaction.setStatus(pending.getStatus());
     transaction.setTxTime(pending.getTxTime());
     return transaction;
@@ -609,17 +666,32 @@ public class ApiController {
     return payload;
   }
 
+  private static void verifyResetPassword(com.almeda.optical.model.User user, ResetRequest payload) {
+    if (payload == null || payload.password() == null || payload.password().isBlank()
+        || !PasswordHasher.matches(payload.password(), user.getPassword())) {
+      throw new ResponseStatusException(HttpStatus.FORBIDDEN, "The super admin password is incorrect.");
+    }
+  }
+
   private record InventoryPayload(String name, String sku, String category, BigDecimal inStock) {}
   private record InventoryDetailsPayload(String name, String sku, String category) {}
   private record StockChangePayload(Integer productId, BigDecimal quantity, String notes) {}
   private record InventoryReceiptPayload(BigDecimal quantity, String idempotencyKey) {}
   private record InventorySupplierReturnPayload(BigDecimal quantity, String idempotencyKey) {}
+  private record InventoryMovementResponse(Integer id, Integer inventoryProductId,
+      Integer transactionItemId, Integer userId, String movementType, Integer quantity,
+      Integer quantityBefore, Integer quantityAfter, Integer damagedQuantityBefore,
+      Integer damagedQuantityAfter, String skuSnapshot, String productNameSnapshot,
+      String notes, LocalDateTime createdAt, String userUsername, String userDisplayName,
+      String userRole) {}
   private record PurchaseOrderPayload(String supplier, String reference, LocalDate expectedDate,
                                       List<PurchaseOrderLinePayload> lines) {}
   private record PurchaseOrderLinePayload(BigDecimal productId, BigDecimal quantity) {}
   private record CustomerPayload(String name, String contactNumber, Integer age, String address, String email,
                                  Double totalSpend, String prescriptionOd, String prescriptionOs,
-                                 String pd, String rxBy) {}
+                                 String readingPower, String prescriptionOdAstigmatism,
+                                 String prescriptionOsAstigmatism, String pd, String rxBy) {}
+  private record ResetRequest(String password) {}
   private record ItemStatusPayload(String itemStatus) {}
   private record CustomerNotePayload(String note, String message, Boolean sendSms) {}
   public record ReceiptSmsResendPayload(String recipientNumber) {}

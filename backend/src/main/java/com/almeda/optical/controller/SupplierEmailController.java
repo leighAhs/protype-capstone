@@ -23,7 +23,7 @@ public class SupplierEmailController {
 
   @PostMapping
   public SendEmailResponse send(HttpSession session, @RequestBody SendEmailRequest request) {
-    authContext.requireUser(session);
+    authContext.requireAdmin(session);
     if (request == null) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
           "An email recipient, subject, and message are required.");
