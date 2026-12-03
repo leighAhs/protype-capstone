@@ -672,6 +672,37 @@
   .customer-communication-actions { justify-content: flex-end; margin-top: 20px; }
   .customer-communication-error { margin: 12px 0 0; color: var(--red); font-size: 13px; }
 
+  .backjob-table-scroll .backjob-table {
+    min-width: 0;
+    table-layout: fixed;
+  }
+  .backjob-table-scroll .backjob-table th:nth-child(1) { width: 12%; }
+  .backjob-table-scroll .backjob-table th:nth-child(2) { width: 12%; }
+  .backjob-table-scroll .backjob-table th:nth-child(3) { width: 18%; }
+  .backjob-table-scroll .backjob-table th:nth-child(4) { width: 7%; }
+  .backjob-table-scroll .backjob-table th:nth-child(5) { width: 10%; }
+  .backjob-table-scroll .backjob-table th:nth-child(6) { width: 10%; }
+  .backjob-table-scroll .backjob-table th:nth-child(7) { width: 8%; }
+  .backjob-table-scroll .backjob-table th:last-child,
+  .backjob-table-scroll .backjob-table td:last-child {
+    width: 23%;
+    white-space: normal;
+  }
+  .backjob-actions {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+  }
+  .backjob-actions .btn {
+    width: 100%;
+    justify-content: center;
+    text-align: center;
+    white-space: normal;
+  }
+  .data-table tr.backjob-transaction-target td {
+    background: var(--accent-light);
+  }
+
 @media (max-width: 1100px) {
   .pending-transactions-table-scroll .data-table thead {
     display: none;
@@ -725,6 +756,16 @@
     max-width: 260px;
   }
 
+  .backjob-table-scroll .backjob-table tbody td::before {
+    content: attr(data-label);
+  }
+  .backjob-table-scroll .backjob-table tbody td:last-child {
+    grid-column: 1 / -1;
+  }
+  .backjob-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .customer-note-actions {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -743,6 +784,14 @@
   .pending-transactions-table-scroll .data-table tbody td:last-child {
     grid-column: auto;
   }
+
+  .backjob-table-scroll .backjob-table tbody td:last-child {
+    grid-column: auto;
+  }
+  .backjob-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
 }
 
   .payment-update-summary {
@@ -1583,6 +1632,14 @@
 
 .customer-modal {
   max-width: 640px;
+}
+
+.inventory-records-table-wrap {
+  overflow-x: auto;
+}
+
+.inventory-records-table {
+  min-width: 980px;
 }
 
 .user-edit-modal {

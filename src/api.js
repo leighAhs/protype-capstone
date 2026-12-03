@@ -7,12 +7,13 @@ async function checkResponse(response) {
       window.dispatchEvent(new Event('almeda-auth-expired'));
     }
     let message = `API request failed: ${response.status} ${response.statusText}`;
+    let responseBody = null;
     try {
-      const json = JSON.parse(text);
-      if (json?.detail || json?.message) {
-        message = json.detail || json.message;
-      } else if (json?.error && json.error !== response.statusText) {
-        message = json.error;
+      responseBody = JSON.parse(text);
+      if (responseBody?.detail || responseBody?.message) {
+        message = responseBody.detail || responseBody.message;
+      } else if (responseBody?.error && responseBody.error !== response.statusText) {
+        message = responseBody.error;
       }
     } catch (_error) {
       if (text.trim().startsWith('<')) {
@@ -22,8 +23,14 @@ async function checkResponse(response) {
     if (response.status === 404 && (
       message === 'Not Found' || message === `API request failed: 404 ${response.statusText}`
     )) {
-      const endpoint = response.url ? new URL(response.url).pathname : 'the requested endpoint';
-      message = `Backend route not found: ${endpoint}. Restart the backend so it loads the latest inventory routes.`;
+      const endpoint = (() => {
+        try {
+          return responseBody?.path || (response.url ? new URL(response.url).pathname : 'the requested endpoint');
+        } catch (_error) {
+          return 'the requested endpoint';
+        }
+      })();
+      message = `Resource not found at ${endpoint}. Check that the selected record exists and the backend supports this endpoint.`;
     }
     throw new Error(message);
   }
@@ -460,10 +467,20 @@ export async function fetchInventoryMovements(productId) {
     return await checkResponse(await fetch(`${API_BASE}/inventory/${productId}/movements`));
 }
 
-export async function returnTransactionLine(txnId, details) {
-  return await checkResponse(await fetch(`${API_BASE}/transactions/${encodeURIComponent(txnId)}/returns`, {
+export async function createTransactionBackjob(txnId, details) {
+  return await checkResponse(await fetch(`${API_BASE}/transactions/${encodeURIComponent(txnId)}/backjobs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(details)
+  }));
+}
+
+export async function fetchTransactionBackjobs() {
+  return await checkResponse(await fetch(`${API_BASE}/transactions/backjobs`));
+}
+
+export async function markTransactionBackjobFixed(backjobId) {
+  return await checkResponse(await fetch(`${API_BASE}/transactions/backjobs/${backjobId}/fix`, {
+    method: 'PUT'
   }));
 }

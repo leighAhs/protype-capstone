@@ -6,6 +6,7 @@ import com.almeda.optical.model.InventoryProduct;
 import com.almeda.optical.model.PendingTransaction;
 import com.almeda.optical.model.Role;
 import com.almeda.optical.model.Transaction;
+import com.almeda.optical.model.TransactionBackjob;
 import com.almeda.optical.model.User;
 import com.almeda.optical.repository.CustomerRepository;
 import com.almeda.optical.repository.ForecastMonthlyRepository;
@@ -26,6 +27,7 @@ import com.almeda.optical.service.InventoryWorkflowService;
 import com.almeda.optical.service.IprogSmsService;
 import com.almeda.optical.service.PasswordHasher;
 import com.almeda.optical.service.TransactionService;
+import com.almeda.optical.service.TransactionBackjobService;
 import jakarta.servlet.http.HttpSession;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -61,6 +63,7 @@ public class ApiController {
   private final InventoryService inventoryService;
   private final InventoryWorkflowService inventoryWorkflowService;
   private final TransactionService transactionService;
+  private final TransactionBackjobService transactionBackjobService;
   private final CustomerPrescriptionService customerPrescriptionService;
   private final CustomerProfileService customerProfileService;
   private final IprogSmsService iprogSmsService;
@@ -76,6 +79,7 @@ public class ApiController {
                        ForecastService forecastService, InventoryService inventoryService,
                        InventoryWorkflowService inventoryWorkflowService,
                        TransactionService transactionService,
+                       TransactionBackjobService transactionBackjobService,
                        CustomerPrescriptionService customerPrescriptionService,
                        CustomerProfileService customerProfileService,
                        IprogSmsService iprogSmsService,
@@ -92,6 +96,7 @@ public class ApiController {
     this.inventoryService = inventoryService;
     this.inventoryWorkflowService = inventoryWorkflowService;
     this.transactionService = transactionService;
+    this.transactionBackjobService = transactionBackjobService;
     this.customerPrescriptionService = customerPrescriptionService;
     this.customerProfileService = customerProfileService;
     this.iprogSmsService = iprogSmsService;
@@ -269,6 +274,19 @@ public class ApiController {
   public List<Transaction> getTransactions(HttpSession session) {
     authContext.requireTransactionAccess(session);
     return getTransactions();
+  }
+
+  @GetMapping("/transactions/backjobs")
+  public List<TransactionBackjob> getTransactionBackjobs(HttpSession session) {
+    authContext.requireAdmin(session);
+    return transactionBackjobService.findAll();
+  }
+
+  @PutMapping("/transactions/backjobs/{backjobId}/fix")
+  public TransactionBackjob markTransactionBackjobFixed(HttpSession session,
+                                                         @PathVariable Integer backjobId) {
+    authContext.requireAdmin(session);
+    return transactionBackjobService.markFixed(backjobId);
   }
 
   private List<Transaction> getTransactions() {
@@ -570,12 +588,12 @@ public class ApiController {
     return transactionService.markTransactionRefunded(txnId, authContext.requireAdmin(session));
   }
 
-  @PostMapping("/transactions/{txnId}/returns")
-  public Map<String, Object> returnSaleLine(HttpSession session, @PathVariable String txnId,
-                                            @RequestBody TransactionService.ReturnRequest payload) {
-    var result = transactionService.processReturn(txnId, payload, authContext.requireAdmin(session));
-    return Map.of("transaction", result.transaction(), "line", result.line(),
-        "refundAmount", result.refundAmount(), "returnedSalesAmount", result.returnedSalesAmount());
+  @PostMapping("/transactions/{txnId}/backjobs")
+  public Map<String, Object> createTransactionBackjob(HttpSession session, @PathVariable String txnId,
+                                                       @RequestBody TransactionService.BackjobRequest payload) {
+    authContext.requireAdmin(session);
+    var backjob = transactionService.recordBackjob(txnId, payload);
+    return Map.of("backjob", backjob);
   }
 
   @PostMapping("/customers")

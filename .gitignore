@@ -24,3 +24,4 @@ database/migrations/*
 !database/migrations/022_crocs_kids_frames.sql
 !database/migrations/023_cancel_inventory_supplier_returns.sql
 !database/migrations/024_eyewear_accessories.sql
+!database/migrations/025_transaction_backjobs.sql

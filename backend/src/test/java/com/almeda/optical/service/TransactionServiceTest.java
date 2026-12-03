@@ -4,6 +4,7 @@ import com.almeda.optical.model.InventoryProduct;
 import com.almeda.optical.model.PendingTransaction;
 import com.almeda.optical.model.Role;
 import com.almeda.optical.model.Transaction;
+import com.almeda.optical.model.TransactionBackjob;
 import com.almeda.optical.model.TransactionItem;
 import com.almeda.optical.model.TransactionPayment;
 import com.almeda.optical.model.TransactionPurchaseRequest;
@@ -39,6 +40,7 @@ class TransactionServiceTest {
   private UserActivityLogRepository activityLogRepository;
   private InventoryOperations inventoryService;
   private CustomerPrescriptionService customerPrescriptionService;
+  private TransactionBackjobService backjobService;
   private TransactionService transactionService;
 
   @BeforeEach
@@ -53,9 +55,10 @@ class TransactionServiceTest {
     activityLogRepository = mock(UserActivityLogRepository.class);
     inventoryService = mock(InventoryOperations.class);
     customerPrescriptionService = mock(CustomerPrescriptionService.class);
+    backjobService = mock(TransactionBackjobService.class);
     transactionService = new TransactionService(customerRepository, productRepository,
         transactionRepository, pendingTransactionRepository, itemRepository, paymentRepository, purchaseRequestRepository,
-        activityLogRepository, inventoryService, customerPrescriptionService);
+        activityLogRepository, inventoryService, customerPrescriptionService, backjobService);
   }
 
   @Test
@@ -102,16 +105,16 @@ class TransactionServiceTest {
     User user = new User(2, "cashier", "hash", "Cashier", Role.STAFF);
     TransactionService.SaleRequest request = new TransactionService.SaleRequest(requestId, "Customer", "555-0100",
         32, "Address", "customer@example.test", "PRESCRIPTION",
-        List.of(new TransactionService.LineRequest(3, 2, 22.50, null)),
+        List.of(new TransactionService.LineRequest(3, 2, 26.25, null)),
         "-1.25", "-0.50", "63", "Cash", "Deposit", "Dr Test", "Processing", null, 15.0, false, null, false,
-        "+1.00", "-0.25 × 180", "-0.50 × 175", "SV ORMA", null, 15.00, 5.00, 12.50);
+        "+1.00", "-0.25 × 180", "-0.50 × 175", "SV ORMA", null, 15.00, 1.25, 12.50);
 
     Transaction result = transactionService.create(request, user);
 
     assertEquals("TXN-" + requestId, result.getTxnId());
-    assertEquals(45.0, result.getAmount());
+    assertEquals(52.5, result.getAmount());
     assertEquals("Deposit", result.getStatus());
-    assertEquals(30.0, result.getRemainingBalance());
+    assertEquals(37.5, result.getRemainingBalance());
     assertEquals("Test product", result.getItems());
     assertEquals(2, result.getCreatedByUserId());
     assertEquals("cashier", result.getCreatedByUsername());
@@ -123,13 +126,13 @@ class TransactionServiceTest {
     assertEquals("-0.50 × 175", result.getPrescriptionOsAstigmatism());
     assertEquals("SV ORMA", result.getLensType());
     assertEquals(15.0, result.getLensPrice());
-    assertEquals(5.0, result.getFrameDiscount());
+    assertEquals(1.25, result.getFrameDiscount());
     verify(customerPrescriptionService).update(eq(20), argThat(prescription ->
         "+1.00".equals(prescription.readingPower())
             && "-0.25 × 180".equals(prescription.prescriptionOdAstigmatism())
             && "-0.50 × 175".equals(prescription.prescriptionOsAstigmatism())), eq(user), eq(false));
     verify(itemRepository).saveAndFlush(argThat(line -> line.getInventoryProductId() == 3
-        && line.getQuantity() == 2 && line.getUnitPrice() == 22.5 && line.getLineTotal() == 45.0
+        && line.getQuantity() == 2 && line.getUnitPrice() == 26.25 && line.getLineTotal() == 52.5
         && "-1.25".equals(line.getPrescriptionOd()) && "-0.50".equals(line.getPrescriptionOs())
         && "+1.00".equals(line.getReadingPower())
         && "-0.25 × 180".equals(line.getPrescriptionOdAstigmatism())
@@ -340,39 +343,47 @@ class TransactionServiceTest {
   }
 
   @Test
-  void capsRefundAtCollectedAmountAndWaivesTheRemainingBalanceForFullReturn() {
+  void recordsBackjobWithoutChangingSaleTotalsOrInventory() {
     Transaction transaction = new Transaction();
-    transaction.setTxnId("TXN-return");
+    transaction.setTxnId("TXN-backjob");
     transaction.setAmount(100.0);
-    transaction.setRemainingBalance(50.0);
-    transaction.setStatus("Half Paid");
-    transaction.setItemStatus("Processing");
+    transaction.setRemainingBalance(0.0);
+    transaction.setStatus("Refunded");
+    transaction.setItemStatus("Returned");
     TransactionItem line = new TransactionItem();
     line.setId(7);
-    line.setTxnId("TXN-return");
+    line.setTxnId("TXN-backjob");
     line.setItemName("Test product");
     line.setQuantity(2);
-    line.setQuantityReturned(0);
+    line.setQuantityReturned(2);
     line.setUnitPrice(50.0);
     line.setLineTotal(100.0);
     line.setInventoryProductId(3);
-    when(transactionRepository.findByTxnIdForUpdate("TXN-return")).thenReturn(Optional.of(transaction));
+    when(transactionRepository.findByTxnIdForUpdate("TXN-backjob")).thenReturn(Optional.of(transaction));
     when(itemRepository.findByIdForUpdate(7)).thenReturn(Optional.of(line));
-    when(itemRepository.findByTxnIdOrderById("TXN-return")).thenReturn(List.of(line));
-    when(transactionRepository.save(transaction)).thenReturn(transaction);
+    TransactionBackjob backjob = new TransactionBackjob();
+    backjob.setId(8);
+    backjob.setStatus("PENDING");
+    when(backjobService.recordBackjob(transaction, line, 2, true, "Adjust the frame")).thenReturn(backjob);
 
-    TransactionService.ReturnResult result = transactionService.processReturn("TXN-return",
-        new TransactionService.ReturnRequest(7, 2, false, "Customer return"),
-        new User(2, "staff", "hash", "Staff", Role.STAFF));
+    TransactionBackjob result = transactionService.recordBackjob("TXN-backjob",
+        new TransactionService.BackjobRequest(7, 2, true, "Adjust the frame"));
 
-    assertEquals(50.0, result.refundAmount());
-    assertEquals(100.0, result.returnedSalesAmount());
-    assertEquals(50.0, transaction.getRefundedAmount());
-    assertEquals(100.0, transaction.getReturnedAmount());
+    assertSame(backjob, result);
+    assertEquals(100.0, transaction.getAmount());
+    assertEquals(0.0, transaction.getRefundedAmount());
+    assertEquals(0.0, transaction.getReturnedAmount());
     assertEquals(0.0, transaction.getRemainingBalance());
     assertEquals("Refunded", transaction.getStatus());
     assertEquals("Returned", transaction.getItemStatus());
-    verify(inventoryService).processReturn(3, 2, false, "Customer return", 7, 2);
+    assertEquals(2, line.getQuantity());
+    assertEquals(2, line.getQuantityReturned());
+    assertEquals(50.0, line.getUnitPrice());
+    assertEquals(100.0, line.getLineTotal());
+    verify(backjobService).recordBackjob(transaction, line, 2, true, "Adjust the frame");
+    verifyNoInteractions(inventoryService, customerRepository, paymentRepository);
+    verify(transactionRepository, never()).save(any(Transaction.class));
+    verify(itemRepository, never()).save(any(TransactionItem.class));
   }
 
   @Test
@@ -386,6 +397,22 @@ class TransactionServiceTest {
         () -> transactionService.create(request, new User(1, "staff", "hash", "Staff", Role.STAFF)));
 
     assertEquals(400, exception.getStatusCode().value());
+    verifyNoInteractions(transactionRepository, itemRepository, inventoryService);
+  }
+
+  @Test
+  void rejectsFrameDiscountOutsideTheAllowedPercentages() {
+    TransactionService.SaleRequest request = new TransactionService.SaleRequest(
+        "invalid-frame-discount", "Customer", null, null, null, null, "ONLY FRAME",
+        List.of(new TransactionService.LineRequest(3, 1, 7.5, null)),
+        null, null, null, "Cash", "Paid", null, "Processing", null, null, false, null, false,
+        null, null, null, null, null, null, 5.0, 12.5);
+
+    ResponseStatusException exception = assertThrows(ResponseStatusException.class,
+        () -> transactionService.create(request, new User(1, "staff", "hash", "Staff", Role.STAFF)));
+
+    assertEquals(400, exception.getStatusCode().value());
+    assertEquals("Frame discount must be 0%, 10%, 15%, or 20% of the frame price.", exception.getReason());
     verifyNoInteractions(transactionRepository, itemRepository, inventoryService);
   }
 

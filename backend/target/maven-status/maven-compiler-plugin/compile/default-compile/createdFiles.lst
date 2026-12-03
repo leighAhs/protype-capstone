@@ -50,6 +50,7 @@ com\almeda\optical\service\InventoryWorkflowService$PurchaseOrderView.class
 com\almeda\optical\model\InventoryPurchaseOrder.class
 com\almeda\optical\service\InventoryWorkflowService.class
 com\almeda\optical\service\TransactionService$HistoricalPurchaseRequest.class
+com\almeda\optical\service\TransactionService$BackjobRequest.class
 com\almeda\optical\service\IprogSmsService$SendResult.class
 com\almeda\optical\service\CustomerProfileService$CustomerUpdate.class
 com\almeda\optical\model\InventoryDamagedItem.class

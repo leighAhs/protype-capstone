@@ -4,6 +4,7 @@ import com.almeda.optical.model.Customer;
 import com.almeda.optical.model.InventoryProduct;
 import com.almeda.optical.model.PendingTransaction;
 import com.almeda.optical.model.Transaction;
+import com.almeda.optical.model.TransactionBackjob;
 import com.almeda.optical.model.TransactionItem;
 import com.almeda.optical.model.TransactionPayment;
 import com.almeda.optical.model.TransactionPurchaseRequest;
@@ -57,6 +58,7 @@ public class TransactionService {
   private final UserActivityLogRepository userActivityLogRepository;
   private final InventoryOperations inventoryService;
   private final CustomerPrescriptionService customerPrescriptionService;
+  private final TransactionBackjobService backjobService;
 
   public TransactionService(CustomerRepository customerRepository,
                             InventoryProductRepository inventoryProductRepository,
@@ -67,7 +69,8 @@ public class TransactionService {
                             TransactionPurchaseRequestRepository purchaseRequestRepository,
                             UserActivityLogRepository userActivityLogRepository,
                             InventoryOperations inventoryService,
-                            CustomerPrescriptionService customerPrescriptionService) {
+                            CustomerPrescriptionService customerPrescriptionService,
+                            TransactionBackjobService backjobService) {
     this.customerRepository = customerRepository;
     this.inventoryProductRepository = inventoryProductRepository;
     this.transactionRepository = transactionRepository;
@@ -78,6 +81,7 @@ public class TransactionService {
     this.userActivityLogRepository = userActivityLogRepository;
     this.inventoryService = inventoryService;
     this.customerPrescriptionService = customerPrescriptionService;
+    this.backjobService = backjobService;
   }
 
   @Transactional
@@ -103,6 +107,11 @@ public class TransactionService {
     if (("PRESCRIPTION".equals(itemType) || "ONLY FRAME".equals(itemType))
         && framePrice != null && frameDiscount != null && frameDiscount.compareTo(framePrice) > 0) {
       badRequest("Frame discount cannot be greater than the frame price.");
+    }
+    if (("PRESCRIPTION".equals(itemType) || "ONLY FRAME".equals(itemType))
+        && framePrice != null && frameDiscount != null
+        && !isAllowedFrameDiscount(framePrice, frameDiscount)) {
+      badRequest("Frame discount must be 0%, 10%, 15%, or 20% of the frame price.");
     }
     if ("PRESCRIPTION".equals(itemType) && lensType != null
         && lensType.toUpperCase(Locale.ROOT).contains("PHOTOCHROMIC")
@@ -670,48 +679,28 @@ public class TransactionService {
   }
 
   @Transactional
-  public ReturnResult processReturn(String txnId, ReturnRequest request, User user) {
+  public TransactionBackjob recordBackjob(String txnId, BackjobRequest request) {
+    if (request == null) badRequest("Backjob details are required.");
     if (request.lineId() == null || request.lineId() <= 0) badRequest("Select a valid transaction line.");
-    if (request.quantity() == null || request.quantity() <= 0) badRequest("Return quantity must be greater than zero.");
+    if (request.quantity() == null || request.quantity() <= 0) {
+      badRequest("Backjob quantity must be greater than zero.");
+    }
+    if (request.notes() != null && request.notes().length() > 500) {
+      badRequest("Backjob notes must be 500 characters or fewer.");
+    }
     Transaction transaction = transactionRepository.findByTxnIdForUpdate(txnId)
         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Transaction not found."));
-    if (transaction.isHistorical()) badRequest("Historical purchase records cannot be changed as live sales.");
-    if (isInactive(transaction.getItemStatus()) || "Returned".equalsIgnoreCase(transaction.getItemStatus())) {
-      badRequest("A cancelled or voided sale cannot be returned.");
+    if (isInactive(transaction.getItemStatus())) {
+      badRequest("A cancelled or voided sale cannot have a backjob.");
     }
     TransactionItem line = transactionItemRepository.findByIdForUpdate(request.lineId())
         .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Transaction line not found."));
     if (!txnId.equals(line.getTxnId())) badRequest("The selected line does not belong to this sale.");
-    int available = line.getQuantity() - line.getQuantityReturned();
-    if (request.quantity() > available) badRequest("Return quantity exceeds the quantity still returnable.");
-    BigDecimal returnedValue = money(line.getUnitPrice()).multiply(BigDecimal.valueOf(request.quantity()));
-    BigDecimal paidAmount = money(Math.max(0, transaction.getAmount()
-        - (transaction.getRemainingBalance() == null ? 0 : transaction.getRemainingBalance())));
-    BigDecimal availableRefund = paidAmount.subtract(money(transaction.getRefundedAmount())).max(BigDecimal.ZERO);
-    BigDecimal refund = returnedValue.min(availableRefund);
-    line.setQuantityReturned(line.getQuantityReturned() + request.quantity());
-    line.setRefundedAmount(money(line.getRefundedAmount()).add(refund).doubleValue());
-    transactionItemRepository.save(line);
-    if (line.getInventoryProductId() == null) {
-      badRequest("This legacy sale line is not linked to a stock product; return was not recorded.");
+    if (request.quantity() > line.getQuantity()) {
+      badRequest("Backjob quantity cannot exceed the quantity purchased.");
     }
-    inventoryService.processReturn(line.getInventoryProductId(), request.quantity(),
-        Boolean.TRUE.equals(request.damaged()), request.notes(), line.getId(), user.getId());
-    transaction.setRefundedAmount(money(transaction.getRefundedAmount()).add(refund).doubleValue());
-    transaction.setReturnedAmount(money(transaction.getReturnedAmount()).add(returnedValue).doubleValue());
-    if (transaction.getCustomerId() != null) {
-      customerRepository.findById(transaction.getCustomerId()).ifPresent(customer ->
-          customer.setTotalSpend(Math.max(0,
-              (customer.getTotalSpend() == null ? 0 : customer.getTotalSpend()) - returnedValue.doubleValue())));
-    }
-    List<TransactionItem> allLines = transactionItemRepository.findByTxnIdOrderById(txnId);
-    if (allLines.stream().allMatch(saleLine -> saleLine.getQuantityReturned() >= saleLine.getQuantity())) {
-      transaction.setRemainingBalance(0.0);
-      transaction.setStatus("Refunded");
-      transaction.setItemStatus("Returned");
-    }
-    transactionRepository.save(transaction);
-    return new ReturnResult(transaction, line, refund.doubleValue(), returnedValue.doubleValue());
+    return backjobService.recordBackjob(transaction, line, request.quantity(),
+        Boolean.TRUE.equals(request.needsRepair()), request.notes());
   }
 
   private Customer createOrUpdateCustomer(SaleRequest request, String itemType, double spend, LocalDateTime now) {
@@ -999,6 +988,13 @@ public class TransactionService {
     throw new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
   }
 
+  private static boolean isAllowedFrameDiscount(BigDecimal framePrice, BigDecimal frameDiscount) {
+    return List.of(0, 10, 15, 20).stream()
+        .map(percentage -> framePrice.multiply(BigDecimal.valueOf(percentage))
+            .divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP))
+        .anyMatch(allowedDiscount -> allowedDiscount.compareTo(frameDiscount) == 0);
+  }
+
   public record SaleRequest(String requestId, String customerName, String contactNumber, Integer age,
                             String address, String email, String itemType, List<LineRequest> lines,
                             String prescriptionOd, String prescriptionOs, String pd, String payment,
@@ -1047,8 +1043,6 @@ public class TransactionService {
                                     Double outstandingBalance, List<EligibleLine> lines) {}
   public record EligibleLine(String itemName, Integer quantity, Double unitPrice, Double lineTotal) {}
   public record LineRequest(Integer productId, Integer quantity, Double unitPrice, String name) {}
-  public record ReturnRequest(Integer lineId, Integer quantity, Boolean damaged, String notes) {}
-  public record ReturnResult(Transaction transaction, TransactionItem line, double refundAmount,
-                             double returnedSalesAmount) {}
+  public record BackjobRequest(Integer lineId, Integer quantity, Boolean needsRepair, String notes) {}
   private record SaleLine(InventoryProduct product, TransactionItem item) {}
 }

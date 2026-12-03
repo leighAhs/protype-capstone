@@ -100,8 +100,7 @@ jpackage ^
   --input "%PACKAGE_INPUT%" ^
   --main-jar "%JAR_NAME%" ^
   --main-class org.springframework.boot.loader.JarLauncher ^
-  --arguments "--spring.profiles.active=demo" ^
-  --win-console
+  --arguments "--spring.profiles.active=demo"
 if errorlevel 1 (
   echo ERROR: jpackage could not create the Windows application image.
   popd
@@ -117,6 +116,20 @@ if not exist "%PACKAGE_OUTPUT%\AlmedaOptical\AlmedaOptical.exe" (
 copy /y "scripts\start-demo.cmd" "%PACKAGE_OUTPUT%\Start Almeda Optical.cmd" >nul
 if errorlevel 1 (
   echo ERROR: Could not copy the demo launcher.
+  popd
+  exit /b 1
+)
+
+copy /y "scripts\stop-demo.cmd" "%PACKAGE_OUTPUT%\Stop Almeda Optical.cmd" >nul
+if errorlevel 1 (
+  echo ERROR: Could not copy the app shutdown launcher.
+  popd
+  exit /b 1
+)
+
+copy /y "scripts\stop-demo.ps1" "%PACKAGE_OUTPUT%\stop-demo.ps1" >nul
+if errorlevel 1 (
+  echo ERROR: Could not copy the app shutdown script.
   popd
   exit /b 1
 )

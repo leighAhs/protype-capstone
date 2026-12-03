@@ -476,6 +476,8 @@ public class InventoryWorkflowService {
         .map(line -> new PurchaseOrderLineView(line.getId(), line.getInventoryProductId(),
             line.getSkuSnapshot(), line.getProductNameSnapshot(), line.getOrderedQuantity(),
             line.getReceivedQuantity(), line.getOrderedQuantity() - line.getReceivedQuantity(),
+            "Cancelled".equalsIgnoreCase(order.getStatus())
+                ? Math.max(0, line.getOrderedQuantity() - line.getReceivedQuantity()) : 0,
             returnedQuantity(line), cancelledReturnQuantity(line), purchaseOrderLineStatus(line)))
         .toList();
     return new PurchaseOrderView(order.getId(), order.getReference(), order.getSupplier(),
@@ -575,8 +577,8 @@ public class InventoryWorkflowService {
                                   LocalDateTime createdAt, List<PurchaseOrderLineView> lines) {}
   public record PurchaseOrderLineView(Integer id, Integer productId, String sku, String productName,
                                       Integer orderedQuantity, Integer receivedQuantity,
-                                      Integer remainingQuantity, Integer returnedQuantity, Integer returnCancelledQuantity,
-                                      String status) {}
+                                      Integer remainingQuantity, Integer cancelledQuantity,
+                                      Integer returnedQuantity, Integer returnCancelledQuantity, String status) {}
   public record DamagedItemView(Integer id, Integer productId, String sku, String productName,
                                 Integer quantity, Integer remainingQuantity, Integer returnCancelledQuantity,
                                 boolean stockCounted, String notes,

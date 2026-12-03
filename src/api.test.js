@@ -6,9 +6,13 @@ import {
   fetchInventoryStaffRequests,
   fetchAuditLogs,
   fetchInventory,
+  fetchPurchaseOrders,
   deleteAllCustomers,
   deleteAllInventory,
   markTransactionRefunded,
+  createTransactionBackjob,
+  fetchTransactionBackjobs,
+  markTransactionBackjobFixed,
   fetchCustomerPurchaseHistory,
   fetchCustomerPrescriptionHistory,
   resendTransactionReceiptSms,
@@ -232,6 +236,34 @@ test('cancelling a purchase order uses the authenticated DELETE endpoint', async
   }
 });
 
+test('purchase order history returns delivered and cancelled line quantities', async () => {
+  const originalFetch = globalThis.fetch;
+  let request;
+  const history = [{
+    id: 12,
+    status: 'Cancelled',
+    lines: [{
+      orderedQuantity: 5,
+      receivedQuantity: 3,
+      cancelledQuantity: 2
+    }]
+  }];
+  globalThis.fetch = async (url, options) => {
+    request = { url, options };
+    return new Response(JSON.stringify(history), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  };
+
+  try {
+    assert.deepEqual(await fetchPurchaseOrders(), history);
+    assert.equal(request.url, '/api/inventory/purchase-orders');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('removing a damaged item uses the authenticated DELETE endpoint', async () => {
   const originalFetch = globalThis.fetch;
   let request;
@@ -441,17 +473,77 @@ test('marking a transaction refunded uses the protected refund-status route', as
   }
 });
 
-test('404 inventory routes explain which backend route is missing', async () => {
+test('backjob queue loads and marking a backjob fixed uses the backjob endpoints', async () => {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response('Not Found', {
+  const requests = [];
+  globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url, options });
+    const result = url === '/api/transactions/backjobs'
+      ? [{ id: 8, status: 'PENDING' }]
+      : { id: 8, status: 'FIXED' };
+    return new Response(JSON.stringify(result), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  };
+
+  try {
+    assert.deepEqual(await fetchTransactionBackjobs(), [{ id: 8, status: 'PENDING' }]);
+    assert.deepEqual(await markTransactionBackjobFixed(8), { id: 8, status: 'FIXED' });
+    assert.equal(requests[0].url, '/api/transactions/backjobs');
+    assert.equal(requests[1].url, '/api/transactions/backjobs/8/fix');
+    assert.equal(requests[1].options.method, 'PUT');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('recording a transaction backjob uses the backjob endpoint', async () => {
+  const originalFetch = globalThis.fetch;
+  const details = {
+    lineId: 7,
+    quantity: 1,
+    needsRepair: true,
+    notes: 'Adjust the frame'
+  };
+  let request;
+  globalThis.fetch = async (url, options) => {
+    request = { url, options };
+    return new Response(JSON.stringify({ backjob: { id: 8, status: 'PENDING' } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  };
+
+  try {
+    assert.deepEqual(await createTransactionBackjob('TXN-8', details), {
+      backjob: { id: 8, status: 'PENDING' }
+    });
+    assert.equal(request.url, '/api/transactions/TXN-8/backjobs');
+    assert.equal(request.options.method, 'POST');
+    assert.deepEqual(JSON.parse(request.options.body), details);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('404 responses identify the missing resource without assuming the route is missing', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({
+    timestamp: '2026-10-24T05:57:47.545+00:00',
     status: 404,
-    statusText: 'Not Found'
+    error: 'Not Found',
+    path: '/api/inventory/purchase-orders/12/lines/34/returns'
+  }), {
+    status: 404,
+    statusText: 'Not Found',
+    headers: { 'Content-Type': 'application/json' }
   });
 
   try {
     await assert.rejects(
       returnPurchaseOrderLine(12, 34, 2, 'missing-route-test'),
-      /Backend route not found: the requested endpoint\. Restart the backend/
+      /Resource not found at \/api\/inventory\/purchase-orders\/12\/lines\/34\/returns\. Check that the selected record exists/
     );
   } finally {
     globalThis.fetch = originalFetch;

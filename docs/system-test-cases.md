@@ -282,10 +282,10 @@ rejected.
 **Expected Result:** Each invalid submission is blocked with a relevant
 validation message. No transaction or stock change is created.
 
-### Test Case 15: Prescription and Lens Pricing
+### Test Case 15: Prescription Pricing and Frame Discounts
 
-**Description:** Verify prescription purchase requirements and total
-calculation.
+**Description:** Verify prescription requirements, frame discount choices,
+and sale-total calculations.
 
 **Prerequisites:** A Cashier account, a customer with prescription data, and
 products/options needed for a prescription sale.
@@ -294,13 +294,19 @@ products/options needed for a prescription sale.
 1. Create a prescription transaction without OD, OS, or the required
    prescriber value and attempt to submit.
 2. Enter the required prescription values and configure any applicable lens
-   type, photochromic option, lens price, and frame discount.
-3. Compare the displayed itemized total with the configured prices and
-   confirm the transaction.
+   type, photochromic option, and lens price. Verify the prescription total
+   with no discount and with each of the 10%, 15%, and 20% frame discounts.
+3. Compare the displayed itemized total with the configured prices, then
+   repeat with an Only Frame sale and each available discount choice.
+4. Submit an authenticated transaction API request with a frame discount
+   that does not correspond to 0%, 10%, 15%, or 20% of the frame price.
 
 **Expected Result:** Missing required prescription values prevent
-submission. With valid data, pricing and discounts are calculated correctly,
-the prescription is saved with the transaction, and the sale is recorded once.
+submission. The UI offers only no discount, 10%, 15%, and 20%. For applicable
+sales, the discount is calculated from the frame price and rounded to cents;
+the displayed total and saved transaction agree. The backend rejects an
+unsupported discount amount. The prescription is saved with the transaction,
+and the sale is recorded once.
 
 ### Test Case 16: Customer Resolution During Sale
 
@@ -397,24 +403,32 @@ updates its status. New void requests and changes to cancelled transactions
 are rejected; existing legacy voided records remain readable. No duplicate
 refund or unintended sales value is recorded.
 
-### Test Case 21: Return Transaction Line
+### Test Case 21: Record a Transaction Backjob
 
-**Description:** Verify full and partial customer returns update transaction
-and inventory values correctly.
+**Description:** Verify a repair or adjustment request is tracked without
+changing the completed sale or its inventory.
 
-**Prerequisites:** An Admin account and a completed transaction line with
-returnable quantity and known stock.
+**Prerequisites:** An Admin account and a completed transaction with a
+structured sale line.
 
 **Test Steps:**
-1. Open the transaction and start a return for one line.
-2. Enter a valid partial quantity and record it as sellable or damaged.
-3. Confirm and inspect the transaction, inventory, and movement history.
-4. Attempt to return more than the remaining returnable quantity.
+1. Record the line's quantity, unit price, line total, transaction total,
+   payment status, and inventory quantity.
+2. Open the transaction and record a backjob for one line with repair or
+   adjustment notes.
+3. Refresh the transaction, inventory, and movement history.
+4. Record another backjob for the same line.
 
-**Expected Result:** The accepted return updates returned quantity, returned
-sales value, and any cash refund correctly. Sellable returned stock is
-restored; damaged returns are tracked as damaged. The over-quantity return is
-rejected and does not change any records.
+**Expected Result:** Each request appears in the Backjob container below
+**Cancel Order - To Refund** with its transaction, customer, item, quantity,
+and notes. The purchased quantity, unit price, line total, transaction total,
+payment status, customer spend, inventory, and movement history remain
+unchanged. A second request is allowed because a backjob is not a return and
+does not consume a returnable quantity. The Admin can mark a backjob **Fixed**;
+it is removed from the pending Backjob container and remains available in the
+transaction records. **Back to Transaction Record** navigates to and highlights
+the matching transaction row. The Backjob container's **Hide contents** and
+**Show all** button collapses and restores its list.
 
 ### Test Case 22: Receipt SMS Resend
 
@@ -627,15 +641,24 @@ change stock until receiving/return actions occur.
 products.
 
 **Test Steps:**
-1. Create a purchase order with supplier, reference, expected date, and one
-   or more product quantities.
-2. Include repeated SKU/product lines if the form permits.
-3. Compare inventory stock before and after creating the order.
-4. Cancel an eligible unreceived purchase order and inspect its status.
+1. Create purchase orders for multiple products, including one order with
+   repeated SKU/product lines if the form permits.
+2. Leave one order open, partially receive another, and fully receive a third.
+3. On a 5-unit order, receive 3 units and cancel the order.
+4. Compare inventory stock before and after creating and cancelling orders.
+5. Open **Inventory History** from the Operations navigation and locate each
+   order.
+6. Attempt to receive additional stock for the cancelled order.
 
 **Expected Result:** The order is saved with its lines and progress status;
 repeated product lines are consolidated as one tracked line. Creating or
-cancelling an unreceived order does not change stock.
+cancelling an order does not change stock. The **Inventory History** page
+retains all orders and distinguishes open, partially received, received, and
+cancelled orders. Each row shows order date, order reference and supplier,
+product SKU and name, ordered, delivered, cancelled, and returned-to-supplier
+quantities, and order status. The example shows 5 ordered, 3 delivered, and 2
+cancelled; the 3 delivered units remain in stock. Receiving more against a
+cancelled order is rejected.
 
 ### Test Case 35: Receive Purchase Order Quantity
 
@@ -849,10 +872,10 @@ Clearing filters restores the full authorized result set.
 
 ## End-of-cycle regression check
 
-### Test Case 46: Cross-Module Transaction and Inventory Consistency
+### Test Case 46: Backjob Transaction and Inventory Consistency
 
-**Description:** Verify a sale, return, and inventory movement remain
-consistent across system views.
+**Description:** Verify a sale and subsequent backjob remain consistent
+across transaction, customer, and inventory views.
 
 **Prerequisites:** A restorable test database, Admin and Cashier accounts,
 and a product with sufficient sellable quantity.
@@ -862,13 +885,14 @@ and a product with sufficient sellable quantity.
 2. As Cashier, complete a sale for a known quantity.
 3. As Admin, review the transaction, customer purchase history, dashboard
    or sales report, and product movement history.
-4. Record a partial customer return and refresh each affected view.
+4. Record a backjob for part of the purchased quantity and refresh each
+   affected view.
 
-**Expected Result:** Transaction totals, customer history, report revenue,
-and inventory movements agree. The sale deducts stock; the return adjusts
-returned sales/refund values and stock according to whether returned units
-are sellable or damaged. Refreshing does not duplicate transactions or
-movements.
+**Expected Result:** Transaction totals, line values, customer history, report
+revenue, and inventory movements remain consistent. The sale deducts stock;
+recording a backjob does not change sales, payment, customer spend, or stock
+and does not create an inventory movement. Refreshing does not duplicate
+transactions or movements.
 
 ## Additional feature and regression coverage
 

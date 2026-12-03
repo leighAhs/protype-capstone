@@ -1,12 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { fetchInventory, createInventoryStaffRequest, fetchInventoryStaffRequests, resolveInventoryStaffRequest, createInventoryItem, updateInventoryProduct, fetchPurchaseOrders, createPurchaseOrder, cancelPurchaseOrder, sendSupplierEmail, receivePurchaseOrderLine, returnPurchaseOrderLine, cancelPurchaseOrderLineReturn, fetchDamagedItems, damageInventory, returnDamagedToSupplier, cancelDamagedItemReturn, fetchInventoryMovements, createTransaction, createCustomer, deleteAllCustomers, deleteAllInventory, fetchTransactionItems, returnTransactionLine, updateTransactionItemStatus, updateTransactionPaymentStatus, markTransactionRefunded, saveTransactionCustomerNote, sendTransactionCustomerUpdateSms, loginUser, logoutUser, fetchCurrentUser, fetchUsers, createUser, updateUser, deleteUser, fetchUserActivity, fetchAuditLogs, fetchProjectData, fetchTransactions, fetchEligibleCustomerTransactions, addPurchaseToTransaction, updateCustomer, updateCustomerPrescription, fetchCustomerPrescriptionHistory, fetchCustomerPurchaseHistory, recordHistoricalCustomerPurchase } from './api';
+import { fetchInventory, createInventoryStaffRequest, fetchInventoryStaffRequests, resolveInventoryStaffRequest, createInventoryItem, updateInventoryProduct, fetchPurchaseOrders, createPurchaseOrder, cancelPurchaseOrder, sendSupplierEmail, receivePurchaseOrderLine, returnPurchaseOrderLine, cancelPurchaseOrderLineReturn, fetchDamagedItems, damageInventory, returnDamagedToSupplier, cancelDamagedItemReturn, fetchInventoryMovements, createTransaction, createCustomer, deleteAllCustomers, deleteAllInventory, fetchTransactionItems, createTransactionBackjob, fetchTransactionBackjobs, markTransactionBackjobFixed, updateTransactionItemStatus, updateTransactionPaymentStatus, markTransactionRefunded, saveTransactionCustomerNote, sendTransactionCustomerUpdateSms, loginUser, logoutUser, fetchCurrentUser, fetchUsers, createUser, updateUser, deleteUser, fetchUserActivity, fetchAuditLogs, fetchProjectData, fetchTransactions, fetchEligibleCustomerTransactions, addPurchaseToTransaction, updateCustomer, updateCustomerPrescription, fetchCustomerPrescriptionHistory, fetchCustomerPurchaseHistory, recordHistoricalCustomerPurchase } from './api';
 import { calculatePurchaseSubtotal, calculatePurchaseTotals, resolvePosCustomer, validateCustomerProfile, validateHistoricalPurchase, validatePrescription, validatePurchase, validatePurchaseSelection } from './customerWorkflow';
 import ClientSalesForecast from './ClientSalesForecast';
 import { buildClientSalesForecast } from './clientSalesForecastModel';
 import { hasRecognizedInventoryCategory, matchesInventoryCategory, matchesTransactionProductType } from './inventoryCategories';
 import { summarizeInventoryBalances } from './inventoryBalances';
 import { findLowStockProducts, getStockAlertStatus } from './lowStockAlerts';
-import { calculateInitialPayment, calculatePosTotal, calculatePosUnitPrice } from './transactionPricing';
+import { calculateFrameDiscountAmount, calculateInitialPayment, calculatePosTotal, calculatePosUnitPrice, FRAME_DISCOUNT_PERCENTAGES } from './transactionPricing';
 
 const pageLabels = {
   dashboard: ['Dashboard', 'Overview'],
@@ -14,6 +14,7 @@ const pageLabels = {
   records: ['Transaction Records', 'All Transactions'],
   customers: ['Customer Directory', 'CRM'],
   inventory: ['Inventory', 'Stock Management'],
+  'inventory-history': ['Inventory History', 'Supplier Order Records'],
   users: ['User Management', 'Admin Control'],
   audit: ['Audit Logs', 'System Activity'],
   forecast: ['Sales Forecast', 'Predictive Analytics'],
@@ -34,6 +35,7 @@ const navItems = [
     section: 'Operations',
     items: [
       { id: 'inventory', label: 'Inventory' },
+      { id: 'inventory-history', label: 'Inventory History', requiredRole: 'ADMIN' },
       { id: 'forecast', label: 'Sales Forecast' }
     ]
   },
@@ -251,12 +253,20 @@ function App() {
   const [selectedTransaction, setSelectedTransaction] = useState(null);
   const [showTransactionModal, setShowTransactionModal] = useState(false);
   const [transactionDetailLines, setTransactionDetailLines] = useState([]);
-  const [returningTransactionLine, setReturningTransactionLine] = useState(null);
-  const [returnQuantity, setReturnQuantity] = useState('');
-  const [returnDamaged, setReturnDamaged] = useState(false);
-  const [returnNotes, setReturnNotes] = useState('');
-  const [returnError, setReturnError] = useState('');
-  const [returnMessage, setReturnMessage] = useState('');
+  const [backjobTransactionLine, setBackjobTransactionLine] = useState(null);
+  const [backjobQuantity, setBackjobQuantity] = useState('');
+  const [backjobNeedsRepair, setBackjobNeedsRepair] = useState(false);
+  const [backjobNotes, setBackjobNotes] = useState('');
+  const [backjobFormError, setBackjobFormError] = useState('');
+  const [backjobMessage, setBackjobMessage] = useState('');
+  const [transactionBackjobs, setTransactionBackjobs] = useState([]);
+  const [backjobError, setBackjobError] = useState('');
+  const [fixingBackjobIds, setFixingBackjobIds] = useState([]);
+  const [openingBackjobId, setOpeningBackjobId] = useState(null);
+  const [backjobRecordTargetId, setBackjobRecordTargetId] = useState(null);
+  const backjobRecordRowRef = useRef(null);
+  const backjobFixRequests = useRef(new Set());
+  const [showBackjobContents, setShowBackjobContents] = useState(true);
   const [reportType, setReportType] = useState('Daily Sales Summary');
   const [reportDateFrom, setReportDateFrom] = useState('');
   const [reportDateTo, setReportDateTo] = useState('');
@@ -473,7 +483,7 @@ function App() {
       time: tx.txTime || tx.tx_time || tx.txTime || '',
       customer: tx.customerName || tx.customer_name || tx.customer || '—',
       item: tx.item_summary || tx.items || tx.item || '—',
-      amount: formatCurrency(Math.max(0, Number(tx.amount || 0) - Number(tx.returnedAmount ?? tx.returned_amount ?? 0))),
+      amount: formatCurrency(Number(tx.amount || 0)),
       payment: tx.payment_method || tx.payment || tx.paymentMethod || '—',
       status: displayPaymentStatus(tx.status),
       itemStatus: tx.itemStatus || tx.item_status || 'Completed',
@@ -493,27 +503,35 @@ function App() {
   );
 
   const recordRows = transactions
-    .map((tx) => ({
-      id: tx.txnId || tx.tx_id || tx.id,
-      customerId: tx.customerId ?? tx.customer_id ?? null,
-      smsConsent: Boolean(tx.smsConsent ?? tx.sms_consent),
-      date: tx.txDate || tx.date || tx.tx_date || '—',
-      customer: tx.customerName || tx.customer_name || tx.customer || '—',
-      items: tx.item_summary || tx.items || tx.item || '—',
-      itemType: tx.itemType || tx.item_type || '—',
-      amount: formatCurrency(Math.max(0, Number(tx.amount || 0) - Number(tx.returnedAmount ?? tx.returned_amount ?? 0))),
-      payment: tx.payment_method || tx.payment || '—',
-      rxBy: tx.rxBy || tx.rx_by || 'N/A',
-      createdByUserId: tx.createdByUserId ?? tx.created_by_user_id ?? null,
-      createdByUsername: tx.createdByUsername || tx.created_by_username || '',
-      createdByDisplayName: tx.createdByDisplayName || tx.created_by_display_name || '',
-      remainingBalance: transactionRemainingBalance(tx),
-      paymentStatus: displayPaymentStatus(tx.status),
-      refundStatus: tx.refundStatus || tx.refund_status || '',
-      itemStatus: tx.itemStatus || tx.item_status || 'Completed',
-      paymentBadge: paymentBadgeClass(tx.status),
-      itemBadge: ['Voided', 'Cancelled'].includes(tx.itemStatus || tx.item_status) ? 'badge-danger' : (tx.itemStatus || tx.item_status || 'Completed') === 'Processing' ? 'badge-info' : 'badge-success'
-    }))
+    .map((tx) => {
+      const storedItemStatus = tx.itemStatus || tx.item_status || 'Completed';
+      const wasReturned = Number(tx.returnedAmount ?? tx.returned_amount ?? 0) > 0
+        || String(storedItemStatus).toLowerCase() === 'returned';
+      const itemStatus = wasReturned && !['Cancelled', 'Voided'].includes(storedItemStatus)
+        ? 'Completed'
+        : storedItemStatus;
+      return {
+        id: tx.txnId || tx.tx_id || tx.id,
+        customerId: tx.customerId ?? tx.customer_id ?? null,
+        smsConsent: Boolean(tx.smsConsent ?? tx.sms_consent),
+        date: tx.txDate || tx.date || tx.tx_date || '—',
+        customer: tx.customerName || tx.customer_name || tx.customer || '—',
+        items: tx.item_summary || tx.items || tx.item || '—',
+        itemType: tx.itemType || tx.item_type || '—',
+        amount: formatCurrency(Number(tx.amount || 0)),
+        payment: tx.payment_method || tx.payment || '—',
+        rxBy: tx.rxBy || tx.rx_by || 'N/A',
+        createdByUserId: tx.createdByUserId ?? tx.created_by_user_id ?? null,
+        createdByUsername: tx.createdByUsername || tx.created_by_username || '',
+        createdByDisplayName: tx.createdByDisplayName || tx.created_by_display_name || '',
+        remainingBalance: transactionRemainingBalance(tx),
+        paymentStatus: displayPaymentStatus(tx.status),
+        refundStatus: tx.refundStatus || tx.refund_status || '',
+        itemStatus,
+        paymentBadge: paymentBadgeClass(tx.status),
+        itemBadge: ['Voided', 'Cancelled'].includes(itemStatus) ? 'badge-danger' : itemStatus === 'Processing' ? 'badge-info' : 'badge-success'
+      };
+    })
     .filter((record) => {
       const query = transactionSearch.trim().toLowerCase();
       if (!query) return true;
@@ -578,6 +596,9 @@ function App() {
   const visibleReadyItemRows = showAllReadyTransactions
     ? readyItemRows
     : [];
+  const pendingBackjobs = transactionBackjobs.filter((backjob) => (
+    String(backjob.status || '').trim().toUpperCase() !== 'FIXED'
+  ));
 
   const cancelledRefundRows = transactions
     .map((tx) => ({
@@ -672,51 +693,39 @@ function App() {
       .catch((error) => setTransactionError(error.message));
   };
 
-  const openReturnForLine = (line) => {
-    setReturningTransactionLine(line);
-    setReturnQuantity('');
-    setReturnDamaged(false);
-    setReturnNotes('');
-    setReturnError('');
-    setReturnMessage('');
+  const openBackjobForLine = (line) => {
+    setBackjobTransactionLine(line);
+    setBackjobQuantity('');
+    setBackjobNeedsRepair(false);
+    setBackjobNotes('');
+    setBackjobFormError('');
+    setBackjobMessage('');
   };
 
-  const submitTransactionReturn = async (event) => {
+  const submitTransactionBackjob = async (event) => {
     event.preventDefault();
-    if (!selectedTransaction || !returningTransactionLine) return;
-    const quantity = Number(returnQuantity);
-    const remaining = Number(returningTransactionLine.quantity) - Number(returningTransactionLine.quantityReturned ?? returningTransactionLine.quantity_returned ?? 0);
-    if (!Number.isInteger(quantity) || quantity <= 0 || quantity > remaining) {
-      setReturnError(`Enter a whole-number quantity from 1 to ${remaining}.`);
+    if (!selectedTransaction || !backjobTransactionLine) return;
+    const quantity = Number(backjobQuantity);
+    const purchasedQuantity = Number(backjobTransactionLine.quantity);
+    if (!Number.isInteger(quantity) || quantity <= 0 || quantity > purchasedQuantity) {
+      setBackjobFormError(`Enter a whole-number quantity from 1 to ${purchasedQuantity}.`);
       return;
     }
-    setReturnError('');
+    setBackjobFormError('');
     try {
-      const result = await returnTransactionLine(selectedTransaction.id, {
-        lineId: returningTransactionLine.id,
+      const result = await createTransactionBackjob(selectedTransaction.id, {
+        lineId: backjobTransactionLine.id,
         quantity,
-        damaged: returnDamaged,
-        notes: returnNotes.trim()
+        needsRepair: backjobNeedsRepair,
+        notes: backjobNotes.trim()
       });
-      const [refreshedTransactions, refreshedInventory, refreshedLines] = await Promise.all([
-        fetchTransactions(),
-        fetchInventory(),
-        fetchTransactionItems(selectedTransaction.id)
-      ]);
-      setTransactions(refreshedTransactions);
-      setInventoryProducts(refreshedInventory.map(normalizeInventoryProduct));
-      setTransactionDetailLines(refreshedLines);
-      setSelectedTransaction((previous) => previous ? {
-        ...previous,
-        amount: formatCurrency(Math.max(0, Number(result.transaction.amount || 0) - Number(result.transaction.returnedAmount ?? result.transaction.returned_amount ?? 0))),
-        itemStatus: result.transaction.itemStatus,
-        paymentStatus: result.transaction.status,
-        paymentBadge: result.transaction.status === 'Refunded' ? 'badge-neutral' : previous.paymentBadge
-      } : previous);
-      setReturnMessage(`Return recorded. Cash refund: ${formatCurrency(result.refundAmount)}; returned sales value: ${formatCurrency(result.returnedSalesAmount)}.`);
-      setReturningTransactionLine(null);
+      if (result.backjob) {
+        setTransactionBackjobs((current) => [result.backjob, ...current]);
+      }
+      setBackjobMessage('Backjob recorded. Transaction totals, payment status, and inventory were not changed.');
+      setBackjobTransactionLine(null);
     } catch (error) {
-      setReturnError(error.message);
+      setBackjobFormError(error.message);
     }
   };
 
@@ -1380,6 +1389,60 @@ function App() {
     setPendingStatusConfirmation({ txnId, itemStatus });
   };
 
+  const handleBackjobFix = async (backjobId) => {
+    const backjob = transactionBackjobs.find((item) => String(item.id) === String(backjobId));
+    if (!backjob || String(backjob.status || '').trim().toUpperCase() === 'FIXED'
+      || backjobFixRequests.current.has(backjobId)) return;
+    backjobFixRequests.current.add(backjobId);
+    setFixingBackjobIds((current) => [...current, backjobId]);
+    setBackjobError('');
+    try {
+      const fixedBackjob = await markTransactionBackjobFixed(backjobId);
+      setTransactionBackjobs((current) => current.filter((item) => (
+        String(item.id) !== String(fixedBackjob.id)
+      )));
+    } catch (error) {
+      try {
+        const latestBackjobs = await fetchTransactionBackjobs();
+        setTransactionBackjobs(Array.isArray(latestBackjobs) ? latestBackjobs : []);
+        setBackjobError(error.message);
+      } catch (refreshError) {
+        setBackjobError(`${error.message} Could not refresh the Backjob list: ${refreshError.message}`);
+      }
+    } finally {
+      backjobFixRequests.current.delete(backjobId);
+      setFixingBackjobIds((current) => current.filter((id) => id !== backjobId));
+    }
+  };
+
+  const handleBackjobTransaction = async (backjob) => {
+    setOpeningBackjobId(backjob.id);
+    setBackjobError('');
+    try {
+      const latestTransactions = await fetchTransactions();
+      const transaction = latestTransactions.find((record) => (
+        String(record.txnId || record.tx_id || record.id) === String(backjob.txnId)
+      ));
+      if (!transaction) {
+        throw new Error(`Transaction ${backjob.txnId} could not be found in the transaction records.`);
+      }
+      setTransactions(latestTransactions);
+      setTransactionSearch(String(backjob.txnId));
+      setTransactionPaymentFilter('all');
+      setTransactionStatusFilter('all');
+      setTransactionDateFilter('all');
+      setTransactionTypeFilter('all');
+      setTransactionPage(0);
+      setBackjobRecordTargetId(String(backjob.txnId));
+      setShowTransactionModal(false);
+      setCurrentPage('records');
+    } catch (error) {
+      setBackjobError(error.message);
+    } finally {
+      setOpeningBackjobId(null);
+    }
+  };
+
   const openCustomerCommunication = (record, mode) => {
     setCustomerCommunicationModal({ record, mode });
     setCustomerCommunicationError('');
@@ -1542,11 +1605,10 @@ function App() {
     String(transaction.itemStatus || transaction.item_status || '').trim()
   ));
   const todayTransactions = reportableTransactions.filter((transaction) => (transaction.txDate || transaction.tx_date) === todayDateKey);
-  const netAmount = (transaction) => Math.max(0,
-    Number(transaction.amount || 0) - Number(transaction.returnedAmount ?? transaction.returned_amount ?? 0));
-  const todayRevenue = todayTransactions.reduce((total, transaction) => total + netAmount(transaction), 0);
+  const transactionAmount = (transaction) => Number(transaction.amount || 0);
+  const todayRevenue = todayTransactions.reduce((total, transaction) => total + transactionAmount(transaction), 0);
   const averageTransaction = reportableTransactions.length
-    ? reportableTransactions.reduce((total, transaction) => total + netAmount(transaction), 0) / reportableTransactions.length : 0;
+    ? reportableTransactions.reduce((total, transaction) => total + transactionAmount(transaction), 0) / reportableTransactions.length : 0;
   const reportStats = [
     { value: formatCurrency(todayRevenue), label: 'Today Net Sales' },
     { value: String(todayTransactions.length), label: 'Today Transactions' },
@@ -1784,6 +1846,29 @@ function App() {
         setProjectError(error.message);
       });
   }, [currentPage, loggedInUser?.id, isStaff]);
+
+  useEffect(() => {
+    if (currentPage !== 'records' || !backjobRecordTargetId) return undefined;
+    const scrollTimer = window.setTimeout(() => {
+      backjobRecordRowRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 100);
+    const clearTargetTimer = window.setTimeout(() => setBackjobRecordTargetId(null), 5000);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTargetTimer);
+    };
+  }, [currentPage, backjobRecordTargetId]);
+
+  useEffect(() => {
+    if (!loggedInUser || !isAdmin) return undefined;
+    fetchTransactionBackjobs()
+      .then((backjobs) => {
+        setTransactionBackjobs(Array.isArray(backjobs) ? backjobs : []);
+        setBackjobError('');
+      })
+      .catch((error) => setBackjobError(error.message));
+    return undefined;
+  }, [loggedInUser?.id, isAdmin]);
 
   useEffect(() => {
     if (!loggedInUser || isStaff || isCashier || currentPage !== 'customers') return undefined;
@@ -2346,7 +2431,7 @@ function App() {
     const quantity = Number(formData.get('quantity'));
     const price = Number(formData.get('unitPrice'));
     const lensPrice = Number(formData.get('lensPrice') || 0);
-    const frameDiscount = Number(formData.get('frameDiscount') || 0);
+    const frameDiscountPercent = Number(formData.get('frameDiscount') || 0);
     const lensType = String(formData.get('lensType') || '').trim();
     const photochromicColor = String(formData.get('photochromicColor') || '').trim();
     const paymentStatus = String(formData.get('paymentStatus') || 'Paid');
@@ -2367,11 +2452,11 @@ function App() {
       setTransactionError('Select a photochromic color for this lens.');
       return;
     }
-    if (!Number.isFinite(frameDiscount) || frameDiscount < 0
-      || (['PRESCRIPTION', 'ONLY FRAME'].includes(itemType) && frameDiscount > price)) {
-      setTransactionError('Enter a valid frame discount that does not exceed the frame price.');
+    if (!FRAME_DISCOUNT_PERCENTAGES.includes(frameDiscountPercent)) {
+      setTransactionError('Select a frame discount of 0%, 10%, 15%, or 20%.');
       return;
     }
+    const frameDiscount = calculateFrameDiscountAmount(price, frameDiscountPercent);
     const transactionTotal = calculatePosTotal({ itemType, quantity, itemPrice: price, lensPrice, frameDiscount });
     if (transactionTotal <= 0) {
       setTransactionError('Select a product and enter a total price greater than zero.');
@@ -2408,7 +2493,8 @@ function App() {
     const lensType = value('lensType');
     const photochromicColor = value('photochromicColor');
     const lensPrice = Number(value('lensPrice')) || 0;
-    const frameDiscount = Number(value('frameDiscount')) || 0;
+    const frameDiscountPercent = Number(value('frameDiscount')) || 0;
+    const frameDiscount = calculateFrameDiscountAmount(unitPrice, frameDiscountPercent);
     const paymentStatus = value('paymentStatus') || 'Paid';
     const depositAmount = value('depositAmount');
     const selectedProduct = inventoryProducts.find((product) => String(product.id) === value('item'));
@@ -2440,7 +2526,7 @@ function App() {
       lensType: lensType ? `${lensType}${photochromicColor ? ` — ${photochromicColor}` : ''}` : '',
       photochromicColor,
       lensPrice: value('lensPrice'),
-      frameDiscount: value('frameDiscount'),
+      frameDiscount: frameDiscountPercent,
       payment: value('paymentMethod'),
       paymentStatus,
       depositAmount,
@@ -2509,7 +2595,8 @@ function App() {
     const quantity = Number(formData.get('quantity') || 0);
     const framePrice = Number(formData.get('unitPrice') || 0);
     const lensPrice = Number(formData.get('lensPrice') || 0);
-    const frameDiscount = Number(formData.get('frameDiscount') || 0);
+    const frameDiscountPercent = Number(formData.get('frameDiscount') || 0);
+    const frameDiscount = calculateFrameDiscountAmount(framePrice, frameDiscountPercent);
     const lineUnitPrice = calculatePosUnitPrice({
       itemType,
       itemPrice: framePrice,
@@ -2600,7 +2687,7 @@ function App() {
         lensType: lensType ? `${lensType}${photochromicColor ? ` — ${photochromicColor}` : ''}` : '',
         photochromicColor,
         lensPrice: String(formData.get('lensPrice') || ''),
-        frameDiscount: String(formData.get('frameDiscount') || ''),
+        frameDiscount: String(frameDiscountPercent),
         payment,
         paymentStatus: displayPaymentStatus(transaction.status || transaction.paymentStatus || paymentStatus),
         depositAmount: String(formData.get('depositAmount') || ''),
@@ -3525,7 +3612,12 @@ function App() {
                           <div className="transaction-note-grid">
                             <div className="transaction-note-field">
                               <label>Frame Discount</label>
-                              <input className="transaction-note-input" name="frameDiscount" type="number" min="0" step="0.01" placeholder="0.00" defaultValue="0" />
+                              <select className="transaction-note-select" name="frameDiscount" defaultValue="0">
+                                <option value="0">No discount</option>
+                                <option value="10">10%</option>
+                                <option value="15">15%</option>
+                                <option value="20">20%</option>
+                              </select>
                             </div>
                           </div>
                           {selectedLensType.toUpperCase().includes('PHOTOCHROMIC') ? (
@@ -3549,7 +3641,12 @@ function App() {
                     <div className="transaction-note-grid">
                       <div className="transaction-note-field">
                         <label>Frame Discount</label>
-                        <input className="transaction-note-input" name="frameDiscount" type="number" min="0" step="0.01" placeholder="0.00" defaultValue="0" />
+                        <select className="transaction-note-select" name="frameDiscount" defaultValue="0">
+                          <option value="0">No discount</option>
+                          <option value="10">10%</option>
+                          <option value="15">15%</option>
+                          <option value="20">20%</option>
+                        </select>
                       </div>
                     </div>
                   ) : null}
@@ -3676,8 +3773,11 @@ function App() {
                     {Number(transactionPreview.frameDiscount || 0) > 0
                       && ['PRESCRIPTION', 'ONLY FRAME'].includes(transactionPreview.itemType) ? (
                         <div className="receipt-line">
-                          <span>Frame discount × {transactionPreview.quantity || '0'}</span>
-                          <span>-{formatCurrency(Number(transactionPreview.frameDiscount) * Number(transactionPreview.quantity || 0))}</span>
+                          <span>Frame discount ({transactionPreview.frameDiscount}%) × {transactionPreview.quantity || '0'}</span>
+                          <span>-{formatCurrency(calculateFrameDiscountAmount(
+                            transactionPreview.unitPrice,
+                            transactionPreview.frameDiscount
+                          ) * Number(transactionPreview.quantity || 0))}</span>
                         </div>
                       ) : null}
                     {transactionPreview.itemType === 'PRESCRIPTION' && transactionPreview.lensType ? (
@@ -3965,6 +4065,75 @@ function App() {
                 <div style={{ color: 'var(--text3)', fontSize: 13 }}>No cancelled orders are waiting for a refund.</div>
               )}
             </div> : null}
+            {isAdmin ? <div className="card pending-transactions-card">
+              <div className="card-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>Backjob</span>
+                <div className="flex gap-2" style={{ alignItems: 'center' }}>
+                  <span className="badge badge-warning">
+                    {pendingBackjobs.length} Pending
+                  </span>
+                  <button
+                    className="btn btn-secondary btn-sm"
+                    type="button"
+                    aria-expanded={showBackjobContents}
+                    onClick={() => setShowBackjobContents((showContents) => !showContents)}
+                  >
+                    {showBackjobContents ? 'Hide contents' : `Show all (${pendingBackjobs.length})`}
+                  </button>
+                </div>
+              </div>
+              {showBackjobContents ? (
+                <>
+                  {backjobError ? <div role="alert" style={{ color: 'var(--red)', fontSize: 13, marginBottom: 12 }}>{backjobError}</div> : null}
+                  {pendingBackjobs.length > 0 ? (
+                    <div className="pending-transactions-table-scroll backjob-table-scroll">
+                      <table className="data-table backjob-table">
+                        <thead>
+                          <tr><th>TXN ID</th><th>Customer</th><th>Item</th><th>Quantity</th><th>Date</th><th>Notes</th><th>Status</th><th>Actions</th></tr>
+                        </thead>
+                        <tbody>
+                          {pendingBackjobs.map((backjob) => (
+                            <tr key={`backjob-${backjob.id}`}>
+                              <td className="text-xs" data-label="TXN ID">{backjob.txnId}</td>
+                              <td className="name" data-label="Customer">{backjob.customerName}</td>
+                              <td data-label="Item">{backjob.itemName}{backjob.damaged ? ' (needs repair/adjustment)' : ''}</td>
+                              <td data-label="Quantity">{backjob.quantity}</td>
+                              <td className="text-xs" data-label="Date">{backjob.createdAt ? new Date(backjob.createdAt).toLocaleDateString() : '—'}</td>
+                              <td data-label="Notes">{backjob.notes || '—'}</td>
+                              <td data-label="Status"><span className="badge badge-warning">Pending</span></td>
+                              <td data-label="Actions">
+                                <div className="backjob-actions">
+                                  <button
+                                    className="btn btn-primary btn-sm"
+                                    type="button"
+                                    disabled={String(backjob.status || '').trim().toUpperCase() === 'FIXED'
+                                      || fixingBackjobIds.includes(backjob.id)}
+                                    onClick={() => handleBackjobFix(backjob.id)}
+                                  >
+                                    {fixingBackjobIds.includes(backjob.id) ? 'Saving…'
+                                      : String(backjob.status || '').trim().toUpperCase() === 'FIXED' ? 'Fixed' : 'Mark as Fixed'}
+                                  </button>
+                                  <button
+                                    className="btn btn-secondary btn-sm"
+                                    type="button"
+                                    disabled={openingBackjobId === backjob.id}
+                                    onClick={() => handleBackjobTransaction(backjob)}
+                                  >
+                                    {openingBackjobId === backjob.id ? 'Opening…' : 'Back to Transaction Record'}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : !backjobError ? (
+                    <div style={{ color: 'var(--text3)', fontSize: 13 }}>No pending backjobs. Fixed transactions remain in Transaction Records.</div>
+                  ) : null}
+                </>
+              ) : null}
+            </div> : null}
             <div className="card">
               <table className="data-table">
                 <thead>
@@ -3972,7 +4141,11 @@ function App() {
                 </thead>
                 <tbody>
                   {visibleRecordRows.map((record) => (
-                    <tr key={`${record.id}-${record.date}`}>
+                    <tr
+                      key={`${record.id}-${record.date}`}
+                      ref={String(record.id) === backjobRecordTargetId ? backjobRecordRowRef : null}
+                      className={String(record.id) === backjobRecordTargetId ? 'backjob-transaction-target' : undefined}
+                    >
                       <td className="text-xs">{record.id}</td>
                       <td className="text-xs">{record.date}</td>
                       <td><span className="badge badge-neutral">{record.itemType}</span></td>
@@ -5025,6 +5198,64 @@ function App() {
             </section>
           </div>
 
+          <div className={`page${currentPage === 'inventory-history' ? ' active' : ''}`}>
+            <div className="page-header">
+              <div className="page-title">Inventory History</div>
+              <div className="page-subtitle">Past supplier orders and delivery progress. This is a read-only record; it does not change stock.</div>
+            </div>
+            <section className="card mb-4" aria-labelledby="inventory-history-heading">
+              <div className="card-title" id="inventory-history-heading">Supplier Order History</div>
+              <p className="text-xs">All supplier orders are retained here, including partially received, fully received, and cancelled orders. Cancelled quantity is the unreceived remainder when an order was cancelled.</p>
+              {purchaseOrders.length === 0 ? (
+                <p className="stock-history-empty">No supplier order records are available.</p>
+              ) : (
+                <div className="inventory-records-table-wrap">
+                  <table className="data-table inventory-records-table">
+                    <thead>
+                      <tr>
+                        <th>Order date</th>
+                        <th>Order / Supplier</th>
+                        <th>SKU / Product</th>
+                        <th>Ordered</th>
+                        <th>Delivered</th>
+                        <th>Cancelled</th>
+                        <th>Returned to supplier</th>
+                        <th>Order status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {purchaseOrders.flatMap((order) => (order.lines || []).map((line) => {
+                        const cancelledQuantity = Number(line.cancelledQuantity ?? line.cancelled_quantity
+                          ?? (String(order.status || '').toLowerCase() === 'cancelled'
+                            ? Math.max(0, Number(line.orderedQuantity ?? line.ordered_quantity ?? 0)
+                              - Number(line.receivedQuantity ?? line.received_quantity ?? 0))
+                            : 0));
+                        const orderStatus = order.status || 'Unknown';
+                        const statusClass = orderStatus === 'Cancelled' ? 'badge-danger'
+                          : orderStatus === 'Received' || orderStatus === 'Returned' ? 'badge-success'
+                            : ['Partially Received', 'Partially Returned'].includes(orderStatus)
+                              ? 'badge-warning' : 'badge-info';
+                        return (
+                          <tr key={`inventory-record-${order.id}-${line.id}`}>
+                            <td>{order.createdAt || order.created_at
+                              ? new Date(order.createdAt || order.created_at).toLocaleString() : '—'}</td>
+                            <td>{order.reference || `PO #${order.id}`}<div className="text-xs">{order.supplier || 'Supplier not specified'}</div></td>
+                            <td>{line.sku || 'SKU unavailable'}<div className="text-xs">{line.productName || line.product_name || 'Product unavailable'}</div></td>
+                            <td>{line.orderedQuantity ?? line.ordered_quantity ?? 0}</td>
+                            <td>{line.receivedQuantity ?? line.received_quantity ?? 0}</td>
+                            <td>{cancelledQuantity}</td>
+                            <td>{line.returnedQuantity ?? line.returned_quantity ?? 0}</td>
+                            <td><span className={`badge ${statusClass}`}>{orderStatus}</span></td>
+                          </tr>
+                        );
+                      }))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          </div>
+
           <div className={`page${currentPage === 'forecast' ? ' active' : ''}`}>
             <div className="page-header">
               <div className="page-title">Sales Forecast</div>
@@ -5429,24 +5660,21 @@ function App() {
                 ) : null}
               </div>
               {transactionError ? <div role="alert" style={{ color: 'var(--red)', marginTop: 12 }}>{transactionError}</div> : null}
-              {returnMessage ? <div role="status" style={{ color: 'var(--green)', marginTop: 12 }}>{returnMessage}</div> : null}
+              {backjobMessage ? <div role="status" style={{ color: 'var(--green)', marginTop: 12 }}>{backjobMessage}</div> : null}
               {transactionDetailLines.length > 0 ? (
                 <div style={{ marginTop: 20 }}>
                   <h4>Structured Sale Lines</h4>
                   <table className="data-table">
-                    <thead><tr><th>Product</th><th>Qty</th><th>Returned</th><th>Unit Price</th><th>Line Total</th>{!isCashier ? <th>Action</th> : null}</tr></thead>
+                    <thead><tr><th>Product</th><th>Qty</th><th>Unit Price</th><th>Line Total</th>{isAdmin ? <th>Action</th> : null}</tr></thead>
                     <tbody>{transactionDetailLines.map((line) => {
-                      const returned = Number(line.quantityReturned ?? line.quantity_returned ?? 0);
-                      const remaining = Number(line.quantity) - returned;
                       return (
                         <tr key={line.id}>
                           <td>{line.itemName || line.item_name}</td>
                           <td>{line.quantity}</td>
-                          <td>{returned}</td>
                           <td>{formatCurrency(line.unitPrice ?? line.unit_price)}</td>
                           <td>{formatCurrency(line.lineTotal ?? line.line_total)}</td>
-                          {!isCashier ? <td>{remaining > 0 && (line.inventoryProductId ?? line.inventory_product_id) ? (
-                            <button className="btn btn-secondary btn-sm" onClick={() => openReturnForLine(line)}>Return</button>
+                          {isAdmin ? <td>{!['Cancelled', 'Voided'].includes(String(selectedTransaction.itemStatus || '').trim()) ? (
+                            <button className="btn btn-secondary btn-sm" onClick={() => openBackjobForLine(line)}>Backjob</button>
                           ) : '—'}</td>
                             : null}
                         </tr>
@@ -5486,31 +5714,31 @@ function App() {
         </div>
       )}
 
-      {returningTransactionLine ? (
-        <div className="modal-overlay" onClick={() => setReturningTransactionLine(null)}>
+      {backjobTransactionLine ? (
+        <div className="modal-overlay" onClick={() => setBackjobTransactionLine(null)}>
           <div className="modal-content customer-modal" onClick={(event) => event.stopPropagation()}>
             <div className="modal-header">
-              <h3>Return/Backjob</h3>
-              <button className="modal-close" onClick={() => setReturningTransactionLine(null)} aria-label="Close return form">×</button>
+              <h3>Record Backjob</h3>
+              <button className="modal-close" onClick={() => setBackjobTransactionLine(null)} aria-label="Close backjob form">×</button>
             </div>
-            <form className="modal-body" onSubmit={submitTransactionReturn}>
-              <p>{returningTransactionLine.itemName || returningTransactionLine.item_name} — up to {Number(returningTransactionLine.quantity) - Number(returningTransactionLine.quantityReturned ?? returningTransactionLine.quantity_returned ?? 0)} unit(s) can be returned.</p>
+            <form className="modal-body" onSubmit={submitTransactionBackjob}>
+              <p>{backjobTransactionLine.itemName || backjobTransactionLine.item_name} — up to {Number(backjobTransactionLine.quantity)} purchased unit(s) can be logged for repair or adjustment.</p>
               <div className="form-group">
-                <label className="form-label">Quantity</label>
-                <input className="form-input" type="number" min="1" step="1" required value={returnQuantity} onChange={(event) => setReturnQuantity(event.target.value)} />
+                <label className="form-label">Quantity needing repair or adjustment</label>
+                <input className="form-input" type="number" min="1" max={Number(backjobTransactionLine.quantity)} step="1" required value={backjobQuantity} onChange={(event) => setBackjobQuantity(event.target.value)} />
               </div>
-              <label className="return-damaged-toggle">
-                <input type="checkbox" checked={returnDamaged} onChange={(event) => setReturnDamaged(event.target.checked)} />
-                Returned item is damaged (do not add to sellable stock)
+              <label className="backjob-needs-repair-toggle">
+                <input type="checkbox" checked={backjobNeedsRepair} onChange={(event) => setBackjobNeedsRepair(event.target.checked)} />
+                Item needs repair or adjustment
               </label>
               <div className="form-group">
                 <label className="form-label">Notes</label>
-                <input className="form-input" maxLength="500" value={returnNotes} onChange={(event) => setReturnNotes(event.target.value)} />
+                <input className="form-input" maxLength="500" value={backjobNotes} onChange={(event) => setBackjobNotes(event.target.value)} />
               </div>
-              {returnError ? <div role="alert" style={{ color: 'var(--red)', marginBottom: 12 }}>{returnError}</div> : null}
+              {backjobFormError ? <div role="alert" style={{ color: 'var(--red)', marginBottom: 12 }}>{backjobFormError}</div> : null}
               <div className="flex gap-2" style={{ justifyContent: 'flex-end' }}>
-                <button type="button" className="btn btn-secondary" onClick={() => setReturningTransactionLine(null)}>Cancel</button>
-                <button type="submit" className="btn btn-primary">Return/Backjob</button>
+                <button type="button" className="btn btn-secondary" onClick={() => setBackjobTransactionLine(null)}>Cancel</button>
+                <button type="submit" className="btn btn-primary">Record Backjob</button>
               </div>
             </form>
           </div>
@@ -5603,8 +5831,7 @@ function App() {
                     {customerPurchaseHistory.map((transaction, transactionIndex) => {
                       const transactionId = transaction.txnId || transaction.tx_id;
                       const lines = transaction.lines || [];
-                      const total = Math.max(0, Number(transaction.amount || 0)
-                        - Number(transaction.returnedAmount ?? transaction.returned_amount ?? 0));
+                      const total = Number(transaction.amount || 0);
                       return (
                         <article className="customer-purchase-entry" key={`${transactionId || 'transaction'}-${transactionIndex}`}>
                           <header className="customer-purchase-header">

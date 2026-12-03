@@ -50,6 +50,6 @@ echo ERROR: The app did not become available on port 8080.
 echo Check that XAMPP MySQL is running and that .env has the correct database name and credentials.
 echo Recent application log:
 if exist "%APP_LOG%" powershell -NoProfile -Command "Get-Content -LiteralPath $env:APP_LOG -Tail 40"
-if not exist "%APP_LOG%" echo No application log was created. Check the Almeda Optical console window.
+if not exist "%APP_LOG%" echo No application log was created. Check the packaged app files and Windows Event Viewer.
 pause
 exit /b 1

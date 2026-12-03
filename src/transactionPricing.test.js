@@ -1,10 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  calculateFrameDiscountAmount,
   calculatePosTotal,
   calculatePosUnitPrice,
-  calculateInitialPayment
+  calculateInitialPayment,
+  FRAME_DISCOUNT_PERCENTAGES
 } from './transactionPricing.js';
+
+test('frame discounts are limited to no discount, 10%, 15%, and 20%', () => {
+  assert.deepEqual(FRAME_DISCOUNT_PERCENTAGES, [0, 10, 15, 20]);
+  assert.equal(calculateFrameDiscountAmount(1200, 10), 120);
+  assert.equal(calculateFrameDiscountAmount(1200, 15), 180);
+  assert.equal(calculateFrameDiscountAmount(1200, 20), 240);
+  assert.equal(calculateFrameDiscountAmount(1200, 0), 0);
+  assert.equal(calculateFrameDiscountAmount(12.5, 15), 1.88);
+  assert.throws(() => calculateFrameDiscountAmount(1200, 12), /0%, 10%, 15%, or 20%/);
+});
 
 test('adds lens charges and subtracts the frame discount for prescriptions', () => {
   assert.equal(calculatePosTotal({

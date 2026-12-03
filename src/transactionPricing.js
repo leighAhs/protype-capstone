@@ -1,4 +1,13 @@
 const toCents = (amount) => Math.round(Number(amount || 0) * 100);
+export const FRAME_DISCOUNT_PERCENTAGES = [0, 10, 15, 20];
+
+export function calculateFrameDiscountAmount(framePrice, discountPercent) {
+  const percentage = Number(discountPercent);
+  if (!FRAME_DISCOUNT_PERCENTAGES.includes(percentage)) {
+    throw new Error('Frame discount must be 0%, 10%, 15%, or 20%.');
+  }
+  return Math.round(toCents(framePrice) * percentage / 100) / 100;
+}
 
 export function calculatePosUnitPrice({ itemType, itemPrice, lensPrice = 0, frameDiscount = 0 }) {
   const isPrescription = itemType === 'PRESCRIPTION';

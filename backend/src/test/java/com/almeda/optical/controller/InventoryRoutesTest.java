@@ -8,6 +8,7 @@ import com.almeda.optical.model.InventoryMovement;
 import com.almeda.optical.model.InventoryPurchaseOrder;
 import com.almeda.optical.model.InventoryPurchaseOrderLine;
 import com.almeda.optical.model.Transaction;
+import com.almeda.optical.model.TransactionBackjob;
 import com.almeda.optical.model.Role;
 import com.almeda.optical.model.User;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,6 +32,7 @@ class InventoryRoutesTest {
   private CustomerPrescriptionService customerPrescriptionService;
   private CustomerProfileService customerProfileService;
   private TransactionService transactionService;
+  private TransactionBackjobService transactionBackjobService;
   private TransactionRepository transactionRepository;
   private PendingTransactionRepository pendingTransactionRepository;
   private CustomerRepository customerRepository;
@@ -64,6 +66,7 @@ class InventoryRoutesTest {
     customerPrescriptionService = mock(CustomerPrescriptionService.class);
     customerProfileService = mock(CustomerProfileService.class);
     transactionService = mock(TransactionService.class);
+    transactionBackjobService = mock(TransactionBackjobService.class);
     transactionRepository = mock(TransactionRepository.class);
     pendingTransactionRepository = mock(PendingTransactionRepository.class);
     customerRepository = mock(CustomerRepository.class);
@@ -99,6 +102,7 @@ class InventoryRoutesTest {
         inventoryService,
         inventoryWorkflowService,
         transactionService,
+        transactionBackjobService,
         customerPrescriptionService,
         customerProfileService,
         iprogSmsService,
@@ -126,6 +130,54 @@ class InventoryRoutesTest {
 
     verify(orders).findAllByOrderByCreatedAtDescIdDesc();
     verify(damagedItems).findAllByOrderByCreatedAtDescIdDesc();
+  }
+
+  @Test
+  void backjobRoutesAreAdminOnlyAndSupportMarkingAnItemFixed() throws Exception {
+    when(transactionBackjobService.findAll()).thenReturn(java.util.List.of());
+    mockMvc.perform(get("/api/transactions/backjobs").sessionAttr("userId", 1))
+        .andExpect(status().isOk())
+        .andExpect(content().json("[]"));
+    mockMvc.perform(get("/api/transactions/backjobs").sessionAttr("userId", 2))
+        .andExpect(status().isForbidden());
+
+    TransactionBackjob fixedBackjob = new TransactionBackjob();
+    fixedBackjob.setId(8);
+    fixedBackjob.setStatus("FIXED");
+    fixedBackjob.setFixedAt(java.time.LocalDateTime.now());
+    when(transactionBackjobService.markFixed(8)).thenReturn(fixedBackjob);
+
+    mockMvc.perform(put("/api/transactions/backjobs/8/fix").sessionAttr("userId", 1))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").value(8))
+        .andExpect(jsonPath("$.status").value("FIXED"));
+  }
+
+  @Test
+  void adminsCanCreateBackjobsFromTransactionLines() throws Exception {
+    TransactionBackjob backjob = new TransactionBackjob();
+    backjob.setId(8);
+    backjob.setTxnId("TXN-8");
+    backjob.setStatus("PENDING");
+    when(transactionService.recordBackjob(eq("TXN-8"), any(TransactionService.BackjobRequest.class)))
+        .thenReturn(backjob);
+
+    mockMvc.perform(post("/api/transactions/TXN-8/backjobs")
+            .sessionAttr("userId", 1)
+            .contentType(APPLICATION_JSON)
+            .content("{\"lineId\":7,\"quantity\":1,\"needsRepair\":true,\"notes\":\"Adjust the frame\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.backjob.id").value(8))
+        .andExpect(jsonPath("$.backjob.txnId").value("TXN-8"));
+
+    mockMvc.perform(post("/api/transactions/TXN-8/backjobs")
+            .sessionAttr("userId", 2)
+            .contentType(APPLICATION_JSON)
+            .content("{\"lineId\":7,\"quantity\":1}"))
+        .andExpect(status().isForbidden());
+
+    verify(transactionService, times(1))
+        .recordBackjob(eq("TXN-8"), any(TransactionService.BackjobRequest.class));
   }
 
   @Test

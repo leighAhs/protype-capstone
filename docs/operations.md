@@ -26,11 +26,26 @@ Repeated SKU lines on a single purchase order are combined into one tracked line
 received, sellable units is recorded against that purchase-order line, reduces sellable stock,
 and is audited as a `PO_RETURN` movement. Damaged units must continue to use the damaged-stock
 supplier-return workflow. Order and line statuses show requested, received, and returned
-progress without changing stock until a receipt or return is confirmed.
+progress without changing stock until a receipt or return is confirmed. Cancelled purchase
+orders remain on the Admin and Super Admin **Inventory History** page, under **Inventory** and
+above **Sales Forecast** in Operations. The page lists purchase orders newest first, including
+open, partially received, received, returned, and cancelled orders. The table shows order date,
+order reference and supplier, product SKU and name, ordered quantity, delivered quantity,
+cancelled quantity, returned-to-supplier quantity, and order status. It reads the existing
+purchase-order and line records; it does not create a separate history table or require a new
+migration.
 
-Opening balances, purchase-order receipts, damage transfers, supplier returns, sales,
-cancellations, and customer returns are audited in `inventory_movements`. New movement records retain
-product SKU/name snapshots and the signed-in user ID where available. The history view resolves
+For each line, remaining quantity is ordered minus delivered. Cancelled quantity is zero unless
+the order is cancelled, in which case it is the unreceived remainder at cancellation. For
+example, cancelling an order for 5 units after receiving 3 records 3 delivered and 2 cancelled.
+Cancelling does not remove or deduct the 3 delivered units from inventory, and a cancelled order
+cannot receive additional stock. An order cannot be cancelled if all its quantities have already
+been received. Cancelling an order is recorded in user activity history, not as an inventory
+movement because it does not change stock.
+
+Opening balances, purchase-order receipts, damage transfers, supplier returns, and sales are
+audited in `inventory_movements`. New movement records retain
+product SKU/name snapshots and the signed-in user ID where available. The movement-history view resolves
 that ID to the account's display name and username; no additional schema change is needed for
 existing movement records. If an account was deleted or the movement has no recorded user ID,
 the account name cannot be recovered. Existing products and
@@ -139,11 +154,12 @@ A successfully submitted POS sale deducts stock in the same database transaction
 persists the customer (if supplied), transaction, and structured sale lines. Insufficient
 stock rejects the entire sale. A cancelled sale restores only the units not already
 returned, with a separate `CANCEL` movement. New void requests are rejected; legacy voided
-records remain readable. Saleable returns add stock; damaged returns are
-audited but are not added to sellable on-hand. Both record a refund equal to the returned
-line quantity times its recorded unit price, and net net sales value is gross line revenue minus returned line value. Refunds are capped at
-payments already collected; when every line is returned, the remaining unpaid balance is
-waived. Payment status is independent from item-processing status. A sale can be fully
+records remain readable. A customer backjob records a repair or adjustment request against
+a purchased transaction line. It does not change the line quantity, unit price, line total,
+transaction total, payment/refund status, customer spend, or inventory. Admins can mark a
+backjob fixed from the Backjob queue. Cancellation refunds remain separate from backjobs;
+they are capped at payments already collected. Payment status is independent from
+item-processing status. A sale can be fully
 `Paid` or partially paid with a `Deposit`. A deposit requires a manually entered amount
 greater than zero and no greater than the transaction total. The outstanding balance is
 the full transaction total minus the amount collected; subsequent payments reduce that
@@ -166,6 +182,12 @@ not backfilled or eligible for purchase additions because their balances cannot 
 Migration `019_transaction_creator_details.sql` stores the account ID, username, and display
 name that recorded each new POS transaction. Existing transactions are not backfilled because
 their original creator cannot be reliably inferred.
+
+Frame discounts are limited to **No discount (0%), 10%, 15%, or 20%** for applicable prescription
+and only-frame sales. The selected percentage is calculated from the frame price and rounded to
+cents; the POS sends the resulting monetary amount using the existing transaction API. The
+backend independently validates that amount against the allowed percentages. Other transaction
+types cannot receive a frame discount. This restriction does not require a database migration.
 
 Prescription edits are authorized through the server-side signed-in user session. The
 current customer prescription remains on the customer record, edits append before/after
@@ -238,8 +260,10 @@ Back up MariaDB/MySQL first, then apply migrations `001_inventory_pos_audit.sql`
 `012_transaction_refund_status.sql`, `013_pos_lens_pricing_and_prescription.sql`, and
 `014_pending_transaction_customer_notes.sql`, `015_super_admin_inventory_staff_requests.sql`,
 `016_remove_dump_default_admin.sql`, `018_customer_prescription_reading_astigmatism.sql`, and
-`019_transaction_creator_details.sql` in order to
-the existing `almeda_optical` database before deploying the updated backend. Migration
+`019_transaction_creator_details.sql` to the existing `almeda_optical` database before
+deploying the updated backend. Migration
+`025_transaction_backjobs.sql` must also be applied to add persistent transaction backjob tracking
+before the updated backend is started.
 003 adds purchase-order, receipt, damaged-item, supplier-return, and movement snapshot fields
 and widens `inventory_movements.movement_type`; migration 004 adds purchase-order return
 tracking; migration 005 enables deferred on-hand reduction for newly recorded damaged items.

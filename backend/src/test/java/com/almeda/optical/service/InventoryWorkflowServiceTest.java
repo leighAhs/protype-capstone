@@ -165,6 +165,7 @@ class InventoryWorkflowServiceTest {
     assertEquals("Cancelled", cancelled.status());
     assertEquals(10, product.getInStock());
     assertEquals(2, cancelled.lines().get(0).remainingQuantity());
+    assertEquals(2, cancelled.lines().get(0).cancelledQuantity());
     verify(orders).save(order);
     verify(activityLogs).save(argThat(log -> log.getUserId() == 4
         && log.getActivityDescription().contains("Cancelled purchase order PO-11")));
@@ -173,18 +174,33 @@ class InventoryWorkflowServiceTest {
   @Test
   void cancelsUnreceivedRemainderOfPartiallyReceivedOrderWithoutChangingReceivedStock() {
     service.createPurchaseOrder(new InventoryWorkflowService.PurchaseOrderInput(null, null, null,
-        List.of(new InventoryWorkflowService.PurchaseOrderLineInput(7, 2))), 4);
-    orderLines.get(0).setReceivedQuantity(1);
+        List.of(new InventoryWorkflowService.PurchaseOrderLineInput(7, 5))), 4);
+    orderLines.get(0).setReceivedQuantity(3);
     order.setStatus("Legacy pending status");
-    product.setInStock(11);
+    product.setInStock(13);
 
     var cancelled = service.cancelPurchaseOrder(11, 4);
 
     assertEquals("Cancelled", cancelled.status());
-    assertEquals(1, cancelled.lines().get(0).receivedQuantity());
-    assertEquals(1, cancelled.lines().get(0).remainingQuantity());
-    assertEquals(11, product.getInStock());
+    assertEquals(5, cancelled.lines().get(0).orderedQuantity());
+    assertEquals(3, cancelled.lines().get(0).receivedQuantity());
+    assertEquals(2, cancelled.lines().get(0).cancelledQuantity());
+    assertEquals(2, cancelled.lines().get(0).remainingQuantity());
+    assertEquals(13, product.getInStock());
     verify(orders).save(order);
+  }
+
+  @Test
+  void purchaseOrderHistoryShowsNoCancelledQuantityForAnOpenPartialReceipt() {
+    service.createPurchaseOrder(new InventoryWorkflowService.PurchaseOrderInput(null, null, null,
+        List.of(new InventoryWorkflowService.PurchaseOrderLineInput(7, 5))), 4);
+    orderLines.get(0).setReceivedQuantity(3);
+    when(orders.findAllByOrderByCreatedAtDescIdDesc()).thenReturn(List.of(order));
+
+    var history = service.purchaseOrders();
+
+    assertEquals(0, history.get(0).lines().get(0).cancelledQuantity());
+    assertEquals(3, history.get(0).lines().get(0).receivedQuantity());
   }
 
   @Test
